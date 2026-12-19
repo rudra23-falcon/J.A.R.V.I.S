@@ -8,6 +8,15 @@ import {
   type WakeSensitivity,
 } from '../types';
 import { RollingUtteranceBuffer, parseWakeWord } from '../utils/wakeWord';
+import {
+  finalizeAndSummarizeConversation,
+  loadStartupMemoryContext,
+  saveConversationTurn,
+} from '../modules/persistentMemory';
+import { getToneGuidanceForText } from '../modules/identity';
+import { soundEngine } from '../modules/soundDesign';
+import { buildTimeAndWeatherContext } from '../modules/timeAndWeather';
+import { assessJarvisMood } from '../modules/moods';
 
 interface SpeechRecognitionAlternativeLike {
   transcript: string;
@@ -105,68 +114,7 @@ function base64ToBytes(base64: string): Uint8Array {
   return bytes;
 }
 
-function playTone(kind: 'wake' | 'interrupt' | 'end' | 'recover') {
-  try {
-    const AudioCtx =
-      window.AudioContext ||
-      (window as unknown as { webkitAudioContext: typeof AudioContext })
-        .webkitAudioContext;
-    if (!AudioCtx) return;
-    const ctx = new AudioCtx();
-    const now = ctx.currentTime;
-    const osc = ctx.createOscillator();
-    const gain = ctx.createGain();
-    osc.type = 'sine';
-
-    if (kind === 'wake') {
-      osc.frequency.setValueAtTime(520, now);
-      osc.frequency.exponentialRampToValueAtTime(840, now + 0.14);
-      gain.gain.setValueAtTime(0.001, now);
-      gain.gain.exponentialRampToValueAtTime(0.06, now + 0.03);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start(now);
-      osc.stop(now + 0.24);
-    } else if (kind === 'recover') {
-      osc.frequency.setValueAtTime(480, now);
-      osc.frequency.exponentialRampToValueAtTime(660, now + 0.12);
-      gain.gain.setValueAtTime(0.001, now);
-      gain.gain.exponentialRampToValueAtTime(0.04, now + 0.02);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start(now);
-      osc.stop(now + 0.2);
-    } else if (kind === 'interrupt') {
-      osc.frequency.setValueAtTime(420, now);
-      osc.frequency.exponentialRampToValueAtTime(280, now + 0.09);
-      gain.gain.setValueAtTime(0.001, now);
-      gain.gain.exponentialRampToValueAtTime(0.045, now + 0.015);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.12);
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start(now);
-      osc.stop(now + 0.14);
-    } else {
-      osc.frequency.setValueAtTime(560, now);
-      osc.frequency.exponentialRampToValueAtTime(340, now + 0.16);
-      gain.gain.setValueAtTime(0.001, now);
-      gain.gain.exponentialRampToValueAtTime(0.045, now + 0.02);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.19);
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start(now);
-      osc.stop(now + 0.2);
-    }
-
-    window.setTimeout(() => {
-      ctx.close().catch(() => {});
-    }, 350);
-  } catch {
-    // Non-critical feedback chime
-  }
-}
+// Sound effects are now centralized in ../modules/soundDesign (Section 9).
 
 const RECONNECT_DELAYS_MS = [1000, 2000, 4000, 6000, 10000, 15000];
 
@@ -200,6 +148,12 @@ export function useJarvisLive(options?: UseJarvisLiveOptions) {
   const [captionSpeaker, setCaptionSpeaker] = useState<'user' | 'jarvis' | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [health, setHealth] = useState<VoiceHealthReport>(INITIAL_HEALTH);
+  const [sessionStartedAt, setSessionStartedAt] = useState<number | null>(null);
+  const [userSpeaking, setUserSpeaking] = useState(false);
+  const [researchInFlight, setResearchInFlight] = useState<{
+    active: boolean;
+    query: string;
+  } | null>(null);
 
   // Refs for real-time callbacks (prevent stale closures)
   const visualStateRef = useRef<JarvisVisualState>('standby');
@@ -221,6 +175,11 @@ export function useJarvisLive(options?: UseJarvisLiveOptions) {
 
   // Compact sliding transcript for seamless session continuity across reconnects
   const recentContextRef = useRef<Array<{ role: 'user' | 'jarvis'; text: string }>>([]);
+  const activeSessionIdRef = useRef<string | null>(null);
+  const hasUnsummarizedTurnsRef = useRef<boolean>(false);
+  const lastEmotionNoteAtRef = useRef<number>(0);
+  const userTurnTimestampsRef = useRef<number[]>([]);
+  const researchWasActiveRef = useRef<boolean>(false);
 
   // Mic capture refs
   const micStreamRef = useRef<MediaStream | null>(null);
@@ -266,6 +225,23 @@ export function useJarvisLive(options?: UseJarvisLiveOptions) {
   const setStateSynced = useCallback((next: JarvisVisualState) => {
     visualStateRef.current = next;
     setVisualState(next);
+    if (next === 'thinking') {
+      soundEngine.startThinkingShimmer();
+    } else {
+      soundEngine.stopThinkingShimmer();
+    }
+  }, []);
+
+  const sendContextNote = useCallback((text: string) => {
+    const cleaned = text.trim();
+    const socket = wsRef.current;
+    if (cleaned && socket && socket.readyState === WebSocket.OPEN && wsReadyRef.current) {
+      try {
+        socket.send(JSON.stringify({ type: 'contextNote', text: cleaned }));
+      } catch {
+        // Non-critical
+      }
+    }
   }, []);
 
   const pushContextTurn = useCallback((role: 'user' | 'jarvis', text: string) => {
@@ -279,7 +255,25 @@ export function useJarvisLive(options?: UseJarvisLiveOptions) {
       arr.push({ role, text: cleaned.slice(-300) });
       if (arr.length > 8) arr.shift();
     }
-  }, []);
+    if (activeSessionIdRef.current) {
+      hasUnsummarizedTurnsRef.current = true;
+      void saveConversationTurn(activeSessionIdRef.current, role, cleaned);
+    }
+    // Before each reply, silently refresh local date, time, time zone, weather & mood cue
+    if (role === 'user') {
+      userTurnTimestampsRef.current = [
+        ...userTurnTimestampsRef.current.slice(-11),
+        Date.now(),
+      ];
+      const mood = assessJarvisMood(cleaned, userTurnTimestampsRef.current);
+      sendContextNote(`${buildTimeAndWeatherContext()} ${mood.guidance}`);
+      const cue = getToneGuidanceForText(cleaned);
+      if (cue && Date.now() - lastEmotionNoteAtRef.current > 25000) {
+        lastEmotionNoteAtRef.current = Date.now();
+        sendContextNote(`Tone note: ${cue}`);
+      }
+    }
+  }, [sendContextNote]);
 
   const scheduleCaptionFade = useCallback((delayMs = 5000) => {
     if (captionClearTimerRef.current !== null) {
@@ -374,7 +368,7 @@ export function useJarvisLive(options?: UseJarvisLiveOptions) {
 
   const triggerInterruptedVisual = useCallback(() => {
     stopOutputPlayback();
-    playTone('interrupt');
+    soundEngine.playListeningStop();
     setAudioLevel(0.28);
     setStateSynced('interrupted');
     outputCaptionBufferRef.current = '';
@@ -593,8 +587,9 @@ export function useJarvisLive(options?: UseJarvisLiveOptions) {
           lastIssue: `Could not recover after ${attempt} attempts (${reason}).`,
         });
         setErrorMessage(
-          `Connection interrupted (${reason}). Tap Retry or the core to reconnect, Sir.`
+          `Connection interrupted (${reason}). Tap the core to reconnect, Sir.`
         );
+        soundEngine.playFailureDoubleTone();
         return;
       }
 
@@ -630,11 +625,15 @@ export function useJarvisLive(options?: UseJarvisLiveOptions) {
 
       sessionActiveRef.current = false;
       setSessionActive(false);
+      setSessionStartedAt(null);
       setIsConnecting(false);
       setIsMuted(false);
       isMutedRef.current = false;
       pendingInitialTextRef.current = null;
       userSpokeRecentlyRef.current = false;
+      soundEngine.setUserSpeaking(false);
+      setUserSpeaking(false);
+      soundEngine.stopThinkingShimmer();
       outputCaptionBufferRef.current = '';
       inputCaptionBufferRef.current = '';
 
@@ -643,6 +642,13 @@ export function useJarvisLive(options?: UseJarvisLiveOptions) {
         interruptTimerRef.current = null;
       }
 
+      const endingSessionId = activeSessionIdRef.current;
+      const shouldSummarize = Boolean(endingSessionId && hasUnsummarizedTurnsRef.current);
+      activeSessionIdRef.current = null;
+      hasUnsummarizedTurnsRef.current = false;
+      setResearchInFlight(null);
+      researchWasActiveRef.current = false;
+
       stopOutputPlayback();
       stopMicCapture();
       closeWebSocket();
@@ -650,8 +656,12 @@ export function useJarvisLive(options?: UseJarvisLiveOptions) {
       setStateSynced('standby');
       scheduleCaptionFade(1200);
 
+      if (shouldSummarize && endingSessionId) {
+        void finalizeAndSummarizeConversation(endingSessionId);
+      }
+
       if (options?.playSound) {
-        playTone('end');
+        soundEngine.playListeningStop();
       }
 
       if (options?.keepWakeListening !== false && wakeWordEnabledRef.current) {
@@ -731,6 +741,7 @@ export function useJarvisLive(options?: UseJarvisLiveOptions) {
         updateHealth({ micStream: 'error', lastIssue: 'Microphone could not be opened' });
         setErrorMessage('Could not access your microphone. Please check your device audio settings.');
       }
+      soundEngine.playFailureDoubleTone();
       return null;
     }
   }, [scheduleAutoReconnect, setStateSynced, updateHealth]);
@@ -804,16 +815,21 @@ export function useJarvisLive(options?: UseJarvisLiveOptions) {
           if (rms > 0.09) {
             userSpokeRecentlyRef.current = true;
             lastVoiceAtRef.current = now;
+            soundEngine.setUserSpeaking(true);
+            setUserSpeaking(true);
             if (visualStateRef.current === 'thinking') {
               setStateSynced('listening');
             }
-          } else if (
-            userSpokeRecentlyRef.current &&
-            visualStateRef.current === 'listening' &&
-            now - lastVoiceAtRef.current > 1100
-          ) {
-            userSpokeRecentlyRef.current = false;
-            setStateSynced('thinking');
+          } else if (userSpokeRecentlyRef.current && now - lastVoiceAtRef.current > 750) {
+            soundEngine.setUserSpeaking(false);
+            setUserSpeaking(false);
+            if (
+              visualStateRef.current === 'listening' &&
+              now - lastVoiceAtRef.current > 1100
+            ) {
+              userSpokeRecentlyRef.current = false;
+              setStateSynced('thinking');
+            }
           }
 
           const int16 = downsampleTo16kHzInt16(floatData, inputCtx.sampleRate);
@@ -844,6 +860,8 @@ export function useJarvisLive(options?: UseJarvisLiveOptions) {
       if (!isReconnect) {
         setIsConnecting(true);
         setStateSynced('thinking');
+        activeSessionIdRef.current = `conv-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+        hasUnsummarizedTurnsRef.current = false;
         pendingInitialTextRef.current = opts?.initialCommand?.trim() || null;
         outputCaptionBufferRef.current = '';
         inputCaptionBufferRef.current = '';
@@ -880,6 +898,9 @@ export function useJarvisLive(options?: UseJarvisLiveOptions) {
       wsRef.current = ws;
       sessionActiveRef.current = true;
       setSessionActive(true);
+      if (!isReconnect) {
+        setSessionStartedAt(Date.now());
+      }
       updateHealth({ liveConnection: 'degraded' });
 
       ws.onopen = () => {
@@ -936,10 +957,18 @@ export function useJarvisLive(options?: UseJarvisLiveOptions) {
           });
 
           if (isReconnect) {
-            playTone('recover');
+            soundEngine.playListeningStart();
           }
 
           attachMicPipeline(stream!);
+
+          // Always send fresh local date, time, time zone & fetched weather at session start
+          const timeWeatherNote = buildTimeAndWeatherContext();
+          try {
+            ws.send(JSON.stringify({ type: 'contextNote', text: timeWeatherNote }));
+          } catch {
+            // Non-critical
+          }
 
           // Silently restore recent conversation context on reconnect (no repeated greeting!)
           if (isReconnect && recentContextRef.current.length > 0) {
@@ -958,15 +987,28 @@ export function useJarvisLive(options?: UseJarvisLiveOptions) {
 
           const initial = pendingInitialTextRef.current;
           pendingInitialTextRef.current = null;
-          if (initial) {
-            pushContextTurn('user', initial);
-            setCaptionSpeaker('user');
-            setLiveCaption(initial);
-            setStateSynced('thinking');
-            ws.send(JSON.stringify({ type: 'text', text: initial }));
-          } else {
-            setStateSynced('listening');
-          }
+          // Load persistent memory summary & recent history from IndexedDB silently at startup
+          void loadStartupMemoryContext().then(({ contextNote }) => {
+            if (ws.readyState === WebSocket.OPEN && contextNote) {
+              try {
+                ws.send(JSON.stringify({ type: 'contextNote', text: contextNote }));
+              } catch {
+                // Non-critical
+              }
+            }
+          }).finally(() => {
+            if (ws.readyState !== WebSocket.OPEN) return;
+            if (initial) {
+              pushContextTurn('user', initial);
+              setCaptionSpeaker('user');
+              setLiveCaption(initial);
+              setStateSynced('thinking');
+              ws.send(JSON.stringify({ type: 'text', text: initial }));
+            } else {
+              soundEngine.playListeningStart();
+              setStateSynced('listening');
+            }
+          });
         } else if (msg.type === 'audio' && typeof msg.data === 'string') {
           turnCompletePendingRef.current = false;
           playPcm24kChunk(msg.data);
@@ -1015,6 +1057,16 @@ export function useJarvisLive(options?: UseJarvisLiveOptions) {
           turnCompletePendingRef.current = true;
           outputCaptionBufferRef.current = '';
           scheduleTurnCompleteCheck();
+        } else if (msg.type === 'researchStatus') {
+          const active = Boolean((msg as { active?: boolean }).active);
+          const q = typeof (msg as { query?: string }).query === 'string'
+            ? (msg as { query?: string }).query!
+            : '';
+          if (researchWasActiveRef.current && !active) {
+            soundEngine.playTaskComplete();
+          }
+          researchWasActiveRef.current = active;
+          setResearchInFlight(active ? { active: true, query: q } : null);
         } else if (msg.type === 'hologramCommand' && msg.name) {
           onHologramCommandRef.current?.({
             name: msg.name,
@@ -1024,6 +1076,7 @@ export function useJarvisLive(options?: UseJarvisLiveOptions) {
           console.error('[Jarvis Live error]', msg.error);
           updateHealth({ liveConnection: 'error', lastIssue: msg.error || 'Live service error' });
           setErrorMessage(msg.error || 'Live voice connection encountered an error.');
+          soundEngine.playFailureDoubleTone();
         } else if (msg.type === 'closed') {
           if (wsRef.current === ws && !userEndedRef.current && sessionActiveRef.current) {
             scheduleAutoReconnect('Live session expired or closed');
@@ -1064,6 +1117,7 @@ export function useJarvisLive(options?: UseJarvisLiveOptions) {
 
   const startLiveSession = useCallback(
     async (initialCommand?: string) => {
+      soundEngine.unlock();
       if (sessionActiveRef.current && wsReadyRef.current) {
         if (initialCommand && wsRef.current) {
           pushContextTurn('user', initialCommand);
@@ -1075,6 +1129,25 @@ export function useJarvisLive(options?: UseJarvisLiveOptions) {
       await connectLive({ initialCommand, isReconnect: false });
     },
     [connectLive, pushContextTurn, setStateSynced]
+  );
+
+  const sendTextMessage = useCallback(
+    (text: string): boolean => {
+      const cleaned = text.trim();
+      if (!cleaned) return false;
+      soundEngine.unlock();
+      if (sessionActiveRef.current && wsReadyRef.current && wsRef.current) {
+        pushContextTurn('user', cleaned);
+        setCaptionSpeaker('user');
+        setLiveCaption(cleaned);
+        setStateSynced('thinking');
+        wsRef.current.send(JSON.stringify({ type: 'text', text: cleaned }));
+        return true;
+      }
+      void startLiveSession(cleaned);
+      return false;
+    },
+    [pushContextTurn, setStateSynced, startLiveSession]
   );
 
   const manualInterrupt = useCallback(() => {
@@ -1142,7 +1215,7 @@ export function useJarvisLive(options?: UseJarvisLiveOptions) {
             window.clearTimeout(wakeDispatchTimerRef.current);
             wakeDispatchTimerRef.current = null;
           }
-          playTone('wake');
+          soundEngine.playListeningStart();
           void startLiveSession(utterance || undefined);
         };
 
@@ -1318,7 +1391,8 @@ export function useJarvisLive(options?: UseJarvisLiveOptions) {
 
     wakeWordEnabledRef.current = true;
     setWakeWordEnabled(true);
-    playTone('wake');
+    soundEngine.unlock();
+    soundEngine.playListeningStart();
     if (!sessionActiveRef.current) {
       startWakeRecognition();
     }
@@ -1328,12 +1402,49 @@ export function useJarvisLive(options?: UseJarvisLiveOptions) {
     setIsMuted((prev) => {
       const next = !prev;
       isMutedRef.current = next;
+
+      // Genuinely disable or re-enable live OS microphone tracks
+      if (micStreamRef.current) {
+        micStreamRef.current.getAudioTracks().forEach((track) => {
+          track.enabled = !next;
+        });
+      }
+
       if (next) {
         setAudioLevel(0);
+        soundEngine.setUserSpeaking(false);
+        setUserSpeaking(false);
+        // Stop wake word engine while muted so JARVIS truly stops listening
+        stopWakeRecognition();
+        updateHealth({ micStream: sessionActiveRef.current ? 'degraded' : 'inactive' });
+      } else {
+        // Re-check microphone track liveness when unmuting during an active session
+        if (sessionActiveRef.current) {
+          const hasLive = Boolean(
+            micStreamRef.current?.active &&
+              micStreamRef.current.getAudioTracks().some((t) => t.readyState === 'live')
+          );
+          if (!hasLive) {
+            void acquireMicStream().then((fresh) => {
+              if (!fresh) {
+                isMutedRef.current = true;
+                setIsMuted(true);
+                return;
+              }
+              micStreamRef.current = fresh;
+              attachMicPipeline(fresh);
+              updateHealth({ micStream: 'ok', lastIssue: null });
+            });
+          } else {
+            updateHealth({ micStream: 'ok', lastIssue: null });
+          }
+        } else if (wakeWordEnabledRef.current) {
+          startWakeRecognitionRef.current();
+        }
       }
       return next;
     });
-  }, []);
+  }, [acquireMicStream, attachMicPipeline, stopWakeRecognition, updateHealth]);
 
   const changeVoice = useCallback(
     (voice: JarvisVoice) => {
@@ -1357,6 +1468,8 @@ export function useJarvisLive(options?: UseJarvisLiveOptions) {
       stopMicCapture();
       stopOutputPlayback();
       closeWebSocket();
+      soundEngine.setUserSpeaking(false);
+      soundEngine.stopThinkingShimmer();
       if (wakeDispatchTimerRef.current !== null) {
         window.clearTimeout(wakeDispatchTimerRef.current);
       }
@@ -1375,6 +1488,8 @@ export function useJarvisLive(options?: UseJarvisLiveOptions) {
   return {
     visualState,
     sessionActive,
+    sessionStartedAt,
+    userSpeaking,
     isConnecting,
     isMuted,
     wakeWordEnabled,
@@ -1386,8 +1501,11 @@ export function useJarvisLive(options?: UseJarvisLiveOptions) {
     captionSpeaker,
     errorMessage,
     health,
+    researchInFlight,
     clearError: () => setErrorMessage(null),
     startLiveSession,
+    sendTextMessage,
+    sendContextNote,
     endLiveSession,
     manualInterrupt,
     toggleWakeWord,

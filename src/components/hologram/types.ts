@@ -1,4 +1,4 @@
-import type { GlobeTarget } from '../../types';
+import type { GlobeArc, GlobeTarget } from '../../types';
 
 export interface ModelPartMeta {
   key: string;
@@ -90,6 +90,30 @@ export const HOLOGRAM_SUBJECT_SPECS: Record<string, HologramSubjectSpec> = {
       { key: 'exhaust', label: 'Exhaust Headers' },
     ],
   },
+  jet_engine: {
+    title: 'Turbofan Jet Engine',
+    subtitle: 'Simplified Animated Illustration',
+    defaultCameraDist: 5.2,
+    parts: [
+      { key: 'intake_fan', label: 'Intake Fan' },
+      { key: 'compressor', label: 'Compressor Stages' },
+      { key: 'combustor', label: 'Combustion Chamber' },
+      { key: 'turbine', label: 'Turbine Wheel' },
+      { key: 'nozzle', label: 'Exhaust Nozzle' },
+    ],
+  },
+  circuit: {
+    title: 'Electric DC Circuit',
+    subtitle: 'Simplified Animated Illustration',
+    defaultCameraDist: 5.2,
+    parts: [
+      { key: 'battery', label: 'Power Source (Battery)' },
+      { key: 'switch', label: 'Switch' },
+      { key: 'resistor', label: 'Resistor' },
+      { key: 'capacitor', label: 'Capacitor' },
+      { key: 'led', label: 'LED Load' },
+    ],
+  },
   eiffel_tower: {
     title: 'Eiffel Tower',
     subtitle: 'Champ de Mars, Paris',
@@ -131,6 +155,7 @@ export const HOLOGRAM_SUBJECT_SPECS: Record<string, HologramSubjectSpec> = {
 
 export interface GlobeController {
   focusTarget: (target: GlobeTarget | null) => void;
+  setArc: (arc: GlobeArc | null) => void;
   setHighlightedPart: (partKey: string | null) => void;
   update: (elapsed: number, delta: number, audioLevel: number) => void;
 }

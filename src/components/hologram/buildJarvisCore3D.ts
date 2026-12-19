@@ -33,10 +33,10 @@ function createGlowSpriteTexture(): THREE.CanvasTexture {
   if (ctx) {
     const cx = size / 2;
     const g = ctx.createRadialGradient(cx, cx, 0, cx, cx, cx);
-    g.addColorStop(0.0, 'rgba(240, 252, 255, 1.0)');
-    g.addColorStop(0.18, 'rgba(124, 232, 255, 0.9)');
-    g.addColorStop(0.45, 'rgba(18, 162, 255, 0.38)');
-    g.addColorStop(0.75, 'rgba(6, 62, 138, 0.09)');
+    g.addColorStop(0.0, 'rgba(255, 246, 224, 1.0)');
+    g.addColorStop(0.18, 'rgba(235, 198, 128, 0.88)');
+    g.addColorStop(0.45, 'rgba(192, 128, 54, 0.36)');
+    g.addColorStop(0.75, 'rgba(92, 52, 18, 0.08)');
     g.addColorStop(1.0, 'rgba(0, 0, 0, 0.0)');
     ctx.fillStyle = g;
     ctx.fillRect(0, 0, size, size);
@@ -55,9 +55,9 @@ function createParticleDotTexture(): THREE.CanvasTexture {
   if (ctx) {
     const cx = size / 2;
     const g = ctx.createRadialGradient(cx, cx, 0, cx, cx, cx);
-    g.addColorStop(0.0, 'rgba(232, 250, 255, 1.0)');
-    g.addColorStop(0.32, 'rgba(38, 208, 255, 0.82)');
-    g.addColorStop(0.7, 'rgba(10, 108, 214, 0.18)');
+    g.addColorStop(0.0, 'rgba(255, 242, 212, 1.0)');
+    g.addColorStop(0.32, 'rgba(224, 168, 86, 0.78)');
+    g.addColorStop(0.7, 'rgba(138, 84, 30, 0.16)');
     g.addColorStop(1.0, 'rgba(0, 0, 0, 0.0)');
     ctx.fillStyle = g;
     ctx.fillRect(0, 0, size, size);
@@ -67,15 +67,15 @@ function createParticleDotTexture(): THREE.CanvasTexture {
   return tex;
 }
 
-// Electric holographic blue / bright cyan / ice blue palette (preserving exact 3D neural core geometry)
+// Warm bronze / antique gold / champagne gold / soft amber palette (preserving exact 3D neural core geometry)
 const BRONZE = {
-  ivorySpark: new THREE.Color(0xf0fbff),
-  champagne: new THREE.Color(0x88eaff),
-  copperHighlight: new THREE.Color(0x00c8ff),
-  metallicBronze: new THREE.Color(0x188eff),
-  antiqueBronze: new THREE.Color(0x0b4c96),
-  darkBronze: new THREE.Color(0x051c3d),
-  faultCopper: new THREE.Color(0xe0605a),
+  ivorySpark: new THREE.Color(0xfbf0d6),
+  champagne: new THREE.Color(0xe6c88a),
+  copperHighlight: new THREE.Color(0xd99643),
+  metallicBronze: new THREE.Color(0xb87a38),
+  antiqueBronze: new THREE.Color(0x7c4c1e),
+  darkBronze: new THREE.Color(0x2d1a0b),
+  faultCopper: new THREE.Color(0xc96254),
 };
 
 function createArcRing(
@@ -154,9 +154,9 @@ export function buildJarvisCore3D(): JarvisCore3DController {
 
   const matWideBackBezel = trackMat(
     new THREE.MeshBasicMaterial({
-      color: 0x0b3c78,
+      color: 0x4f3016,
       transparent: true,
-      opacity: 0.14,
+      opacity: 0.16,
       side: THREE.DoubleSide,
       depthWrite: false,
     })
@@ -226,9 +226,9 @@ export function buildJarvisCore3D(): JarvisCore3DController {
   const coreGlowMat = trackMat(
     new THREE.SpriteMaterial({
       map: glowTex,
-      color: 0x92ecff,
+      color: 0xe6bf7a,
       transparent: true,
-      opacity: 0.96,
+      opacity: 0.9,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     })
@@ -240,9 +240,9 @@ export function buildJarvisCore3D(): JarvisCore3DController {
   const innerHeartMat = trackMat(
     new THREE.SpriteMaterial({
       map: glowTex,
-      color: 0xeefbff,
+      color: 0xfff3d4,
       transparent: true,
-      opacity: 0.9,
+      opacity: 0.86,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     })

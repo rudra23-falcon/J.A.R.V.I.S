@@ -1,44 +1,94 @@
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ChevronDown,
-  ChevronLeft,
-  ChevronUp,
-  Cog,
-  Globe,
-  Heart,
-  Info,
-  Landmark,
+  AlertTriangle,
   Mic,
   MicOff,
-  PhoneOff,
   Radio,
-  RotateCcw,
-  RotateCw,
-  Search,
+  Settings2,
   ShieldAlert,
   ShieldCheck,
-  Sparkles,
-  Square,
   Upload,
+  Volume2,
+  VolumeX,
   X,
-  ZoomIn,
-  ZoomOut,
 } from 'lucide-react';
 import {
   HologramViewport,
   type CameraActionSignal,
   type GlbLoadStatus,
+  type HologramGestureHandle,
 } from './components/HologramViewport';
+import { MinimalCore, type CoreGestureTransform } from './components/MinimalCore';
+import {
+  BottomStatusStrip,
+  TaskStatusCard,
+} from './components/WorkingStateCard';
+import { CameraPanel } from './components/CameraPanel';
+import { GestureIndicator } from './components/GestureIndicator';
+import {
+  HologramGestureLayer,
+  HOLO_PANEL_ITEMS,
+  type HoloPanelItem,
+  type InterfaceMode,
+} from './components/HologramGestureLayer';
+import { TeachingOverlay } from './components/TeachingOverlay';
+import { TravelPanel } from './components/TravelPanel';
 import {
   ComparisonCardOverlay,
   ResearchCardOverlay,
 } from './components/ResearchOverlay';
-import { resolveKnownLocation } from './components/hologram/locations';
+import { NeedsSetupCard } from './components/NeedsSetupCard';
 import {
-  HOLOGRAM_SUBJECT_SPECS,
-  type ModelPartMeta,
-} from './components/hologram/types';
+  MemoryConfirmDialog,
+  MemoryViewerCard,
+} from './components/MemoryOverlay';
+import { resolveKnownLocation } from './components/hologram/locations';
+import { HOLOGRAM_SUBJECT_SPECS } from './components/hologram/types';
 import { useJarvisLive } from './hooks/useJarvisLive';
+import { fetchModelCapabilities } from './modules/modelDiscovery';
+import {
+  formatModelCredit,
+  getTrustBadgeMeta,
+} from './modules/creditsAndHonesty';
+import {
+  clearAllMemory,
+  deleteMemoryItem,
+  findForgetTarget,
+  listMemorySnapshot,
+} from './modules/persistentMemory';
+import { resolveCoreMotionMode } from './modules/minimalCore';
+import {
+  createFailureTask,
+  type ActiveTaskCardState,
+} from './modules/workingState';
+import { soundEngine, type SoundPreferences } from './modules/soundDesign';
+import { LiveClock } from './components/LiveClock';
+import {
+  buildTimeAndWeatherContext,
+  fetchWeatherByManualLocation,
+  getCachedWeather,
+  getLocalTimeSnapshot,
+  getSavedManualLocation,
+  queryGeolocationPermission,
+  requestLiveWeather,
+  type WeatherSnapshot,
+} from './modules/timeAndWeather';
+import {
+  JarvisGestureController,
+  queryCameraPermission,
+  type DevicePermissionState,
+  type GestureSnapshot,
+} from './modules/gestureControl';
+import {
+  loadQuietMode,
+  pickProactiveNudge,
+  saveQuietMode,
+  type ProactiveNudge,
+} from './modules/proactiveJarvis';
+import {
+  resolveTeachingLesson,
+  type TeachingSessionState,
+} from './modules/teachingMode';
 import {
   VOICE_OPTIONS,
   type AssetMetadata,
@@ -49,61 +99,17 @@ import {
   type HologramState,
   type HologramSubject,
   type JarvisVoice,
+  type MemoryForgetTarget,
+  type MemorySnapshot,
+  type ModelCapabilities,
+  type PendingMemoryAction,
   type ResearchDossier,
+  type TravelReport,
   type VoiceHealthStatus,
   type WakeSensitivity,
 } from './types';
 
-const STATE_META = {
-  standby: { label: 'Standby', textClass: 'text-[#88dcff]' },
-  listening: { label: 'Listening', textClass: 'text-[#bff6ff]' },
-  thinking: { label: 'Thinking', textClass: 'text-[#38bdf8]' },
-  speaking: { label: 'Speaking', textClass: 'text-[#7ce8ff]' },
-  interrupted: { label: 'Interrupted', textClass: 'text-[#67e8f9]' },
-  reconnecting: { label: 'Reconnecting', textClass: 'text-amber-300' },
-  unavailable: { label: 'Unavailable', textClass: 'text-rose-300' },
-} as const;
-
 const SCHEMATIC_SUBJECTS = new Set<HologramSubject>(['car', 'motorcycle', 'sword']);
-
-function healthBadgeClass(status: VoiceHealthStatus | 'online' | 'offline' | 'granted' | 'prompt' | 'denied' | 'unknown'): string {
-  if (status === 'ok' || status === 'online' || status === 'granted') {
-    return 'text-emerald-300 border-emerald-400/30 bg-emerald-500/10';
-  }
-  if (status === 'degraded' || status === 'prompt') {
-    return 'text-amber-200 border-amber-400/35 bg-amber-500/12';
-  }
-  if (status === 'error' || status === 'offline' || status === 'denied') {
-    return 'text-rose-200 border-rose-400/35 bg-rose-500/12';
-  }
-  return 'text-slate-400 border-slate-600/35 bg-slate-900/50';
-}
-
-const CORE_STATE: HologramState = {
-  subject: 'core',
-  title: 'JARVIS Neural Core',
-  subtitle: 'Primary Holographic Matrix',
-  globeTarget: null,
-  highlightPart: null,
-  updatedAt: 0,
-};
-
-const QUICK_HOLOGRAMS: Array<{
-  subject: HologramSubject;
-  label: string;
-  icon: typeof Globe;
-}> = [
-  { subject: 'core', label: 'Core', icon: Sparkles },
-  { subject: 'earth', label: 'Earth', icon: Globe },
-  { subject: 'solar_system', label: 'Solar', icon: Globe },
-  { subject: 'engine', label: 'Engine', icon: Cog },
-  { subject: 'car', label: 'Car', icon: Cog },
-  { subject: 'motorcycle', label: 'Moto', icon: Cog },
-  { subject: 'sword', label: 'Sword', icon: Sparkles },
-  { subject: 'eiffel_tower', label: 'Eiffel', icon: Landmark },
-  { subject: 'building', label: 'Tower', icon: Landmark },
-  { subject: 'heart', label: 'Heart', icon: Heart },
-];
 
 const VALID_SUBJECTS = new Set<HologramSubject>([
   'core',
@@ -113,10 +119,67 @@ const VALID_SUBJECTS = new Set<HologramSubject>([
   'car',
   'motorcycle',
   'engine',
+  'jet_engine',
+  'circuit',
   'eiffel_tower',
   'building',
   'heart',
 ]);
+
+const CORE_STATE: HologramState = {
+  subject: 'core',
+  title: '',
+  subtitle: '',
+  globeTarget: null,
+  globeArc: null,
+  highlightPart: null,
+  updatedAt: 0,
+};
+
+function healthBadgeClass(
+  status:
+    | VoiceHealthStatus
+    | 'online'
+    | 'offline'
+    | 'granted'
+    | 'prompt'
+    | 'denied'
+    | 'unknown'
+    | 'unsupported'
+    | 'ready'
+    | 'loading'
+    | 'idle'
+    | 'error'
+    | 'requesting-camera'
+    | 'loading-model'
+    | 'requesting-location'
+    | 'geocoding'
+    | 'fetching-weather'
+    | 'checking-api'
+    | 'active'
+    | 'off'
+): string {
+  if (status === 'ok' || status === 'online' || status === 'granted' || status === 'ready' || status === 'active') {
+    return 'text-[#9eeeff] border-[#00d4ff]/42';
+  }
+  if (
+    status === 'degraded' ||
+    status === 'prompt' ||
+    status === 'loading' ||
+    status === 'requesting-camera' ||
+    status === 'loading-model' ||
+    status === 'requesting-location' ||
+    status === 'geocoding' ||
+    status === 'fetching-weather' ||
+    status === 'checking-api'
+  ) {
+    return 'text-[#A8E8FF] border-[#00A6FF]/42';
+  }
+  if (status === 'error' || status === 'offline' || status === 'denied' || status === 'unsupported') {
+    return 'text-[#f0a59f] border-[#c95c54]/50';
+  }
+  return 'text-[#8db6cc] border-[#00d4ff]/18';
+}
 
 function formatCoord(lat: number, lon: number): string {
   const latStr = `${Math.abs(lat).toFixed(2)}° ${lat >= 0 ? 'N' : 'S'}`;
@@ -125,22 +188,229 @@ function formatCoord(lat: number, lon: number): string {
 }
 
 export default function App() {
-  const [showInfo, setShowInfo] = useState(false);
-  const [dockOpen, setDockOpen] = useState(false);
+  const [showSettings, setShowSettings] = useState(false);
+  const [showNeedsSetup, setShowNeedsSetup] = useState(false);
+  const [showCamera, setShowCamera] = useState(false);
+  const [controlsAwake, setControlsAwake] = useState(true);
+  const [promptInput, setPromptInput] = useState('');
+
+  const [capabilities, setCapabilities] = useState<ModelCapabilities | null>(null);
+  const [capabilitiesBusy, setCapabilitiesBusy] = useState(false);
+  const [memorySnapshot, setMemorySnapshot] = useState<MemorySnapshot | null>(null);
+  const [pendingMemoryAction, setPendingMemoryAction] =
+    useState<PendingMemoryAction | null>(null);
+  const [memoryBusy, setMemoryBusy] = useState(false);
+  const [noticeTask, setNoticeTask] = useState<ActiveTaskCardState | null>(null);
+
   const [hologram, setHologram] = useState<HologramState>(CORE_STATE);
   const [cameraSignal, setCameraSignal] = useState<CameraActionSignal | null>(null);
   const [glbStatus, setGlbStatus] = useState<GlbLoadStatus | null>(null);
-  const [glbParts, setGlbParts] = useState<ModelPartMeta[]>([]);
-  const [registryQuery, setRegistryQuery] = useState('');
-  const [registryBusy, setRegistryBusy] = useState(false);
-  const [registryFeedback, setRegistryFeedback] = useState<string | null>(null);
 
+  const [soundPrefs, setSoundPrefs] = useState<SoundPreferences>(() =>
+    soundEngine.getPreferences()
+  );
+  const [weather, setWeather] = useState<WeatherSnapshot>(() => getCachedWeather());
+  const [weatherBusy, setWeatherBusy] = useState(false);
+  const [manualLocationInput, setManualLocationInput] = useState<string>(() =>
+    getSavedManualLocation()
+  );
+  const [failureTask, setFailureTask] = useState<ActiveTaskCardState | null>(null);
+
+  // Batch 3 states (Sections 11–15) & MediaPipe Gesture Recognizer states
+  const [gestureEnabled, setGestureEnabled] = useState(false);
+  const [showGesturePreview, setShowGesturePreview] = useState(false);
+  const [interfaceMode, setInterfaceMode] = useState<InterfaceMode>('core');
+  const [focusedPanelIndex, setFocusedPanelIndex] = useState(0);
+  const [confirmedFlashIndex, setConfirmedFlashIndex] = useState<number | null>(null);
+  const [coreGestureTransform, setCoreGestureTransform] = useState<CoreGestureTransform>({
+    x: 0,
+    y: 0,
+    rotZ: 0,
+    zoom: 1,
+    active: false,
+    pulseSeq: 0,
+    pointer: null,
+  });
+  const [gestureSnapshot, setGestureSnapshot] = useState<GestureSnapshot>({
+    status: 'off',
+    permissionState: 'unknown',
+    initStage: 'idle',
+    cameraActive: false,
+    controlMode: 'standby',
+    handsDetected: 0,
+    activeGesture: 'idle',
+    confidence: 0,
+    delegate: null,
+  });
+  const [quietMode, setQuietMode] = useState<boolean>(() => loadQuietMode());
+  const [activeNudge, setActiveNudge] = useState<ProactiveNudge | null>(null);
+  const [teachingSession, setTeachingSession] = useState<TeachingSessionState | null>(null);
+  const [travelReport, setTravelReport] = useState<TravelReport | null>(null);
+
+  const pendingMemoryActionRef = useRef<PendingMemoryAction | null>(null);
+  pendingMemoryActionRef.current = pendingMemoryAction;
+  const interfaceModeRef = useRef<InterfaceMode>('core');
+  interfaceModeRef.current = interfaceMode;
+  const focusedPanelIndexRef = useRef<number>(0);
+  focusedPanelIndexRef.current = focusedPanelIndex;
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const localBlobUrlRef = useRef<string | null>(null);
   const historyRef = useRef<HologramState[]>([]);
   const signalCounterRef = useRef(0);
   const hologramRef = useRef<HologramState>(CORE_STATE);
   hologramRef.current = hologram;
+  const idleTimerRef = useRef<number | null>(null);
+  const noticeTimerRef = useRef<number | null>(null);
+  const wasCompactRef = useRef<boolean | null>(null);
+  const gestureHandleRef = useRef<HologramGestureHandle | null>(null);
+  const gestureControllerRef = useRef<JarvisGestureController | null>(null);
+  const gesturePreviewRef = useRef<HTMLVideoElement | null>(null);
+  const handleClearStageRef = useRef<() => void>(() => {});
+  const activatePanelRef = useRef<(id: HoloPanelItem['id']) => void>(() => {});
+  const executeMemoryConfirmRef = useRef<() => void>(() => {});
+  const lastTeachingNoteKeyRef = useRef<string | null>(null);
+  const nudgeDismissTimerRef = useRef<number | null>(null);
+  const stageChangedAtRef = useRef<number>(Date.now());
+  const flashTimerRef = useRef<number | null>(null);
+
+  // Subscribe to persisted sound preferences
+  useEffect(() => soundEngine.subscribe(setSoundPrefs), []);
+
+  // Fetch honest server capability flags (boolean-only; never reads or exposes secret values)
+  const refreshCapabilities = useCallback(async () => {
+    setCapabilitiesBusy(true);
+    try {
+      const caps = await fetchModelCapabilities();
+      if (caps) setCapabilities(caps);
+    } finally {
+      setCapabilitiesBusy(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshCapabilities();
+  }, [refreshCapabilities]);
+
+  useEffect(() => {
+    if (showNeedsSetup) {
+      void refreshCapabilities();
+    }
+  }, [refreshCapabilities, showNeedsSetup]);
+
+  // Passive read-only permission status check when Settings opens (never prompts the user)
+  useEffect(() => {
+    if (!showSettings) return;
+    let cancelled = false;
+
+    void queryCameraPermission().then((camPerm: DevicePermissionState) => {
+      if (cancelled) return;
+      gestureControllerRef.current?.setPermissionStateHint(camPerm);
+      setGestureSnapshot((curr) =>
+        curr.status === 'tracking' || curr.status === 'loading'
+          ? curr
+          : curr.permissionState === camPerm
+            ? curr
+            : { ...curr, permissionState: camPerm }
+      );
+    });
+
+    void queryGeolocationPermission().then((geoPerm) => {
+      if (cancelled) return;
+      setWeather((curr) =>
+        curr.status === 'ready' ||
+        curr.initStage === 'requesting-location' ||
+        curr.initStage === 'fetching-weather'
+          ? curr
+          : curr.permissionState === geoPerm
+            ? curr
+            : { ...curr, permissionState: geoPerm }
+      );
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [showSettings]);
+
+  // Quiet keyboard shortcuts: Cmd/Ctrl+K toggles Settings; Escape closes overlays; G toggles Gesture Mode
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const inField =
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable);
+
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setShowSettings((prev) => !prev);
+      } else if (!inField && !e.metaKey && !e.ctrlKey && !e.altKey && e.key.toLowerCase() === 'g') {
+        e.preventDefault();
+        void toggleGestureControlRef.current();
+      } else if (e.key === 'Escape') {
+        if (showSettings) setShowSettings(false);
+        else if (showNeedsSetup) setShowNeedsSetup(false);
+        else if (memorySnapshot) setMemorySnapshot(null);
+        else if (showCamera) setShowCamera(false);
+        else if (interfaceMode !== 'core') setInterfaceMode('core');
+        else if (travelReport) {
+          setTravelReport(null);
+          setHologram((prev) => ({ ...prev, globeArc: null, updatedAt: Date.now() }));
+        } else if (teachingSession) {
+          setTeachingSession(null);
+          setHologram((prev) => ({ ...prev, highlightPart: null, updatedAt: Date.now() }));
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [interfaceMode, memorySnapshot, showCamera, showNeedsSetup, showSettings, teachingSession, travelReport]);
+
+  // Subtle corner controls fade when idle
+  useEffect(() => {
+    const wake = () => {
+      setControlsAwake(true);
+      if (idleTimerRef.current !== null) {
+        window.clearTimeout(idleTimerRef.current);
+      }
+      idleTimerRef.current = window.setTimeout(() => {
+        setControlsAwake(false);
+      }, 3200);
+    };
+    wake();
+    window.addEventListener('pointermove', wake, { passive: true });
+    window.addEventListener('pointerdown', wake, { passive: true });
+    window.addEventListener('keydown', wake, { passive: true });
+    return () => {
+      if (idleTimerRef.current !== null) window.clearTimeout(idleTimerRef.current);
+      window.removeEventListener('pointermove', wake);
+      window.removeEventListener('pointerdown', wake);
+      window.removeEventListener('keydown', wake);
+    };
+  }, []);
+
+  const flashNoticeCard = useCallback((title: string, status: string) => {
+    const id = `note-${Date.now()}`;
+    setNoticeTask({
+      id,
+      title,
+      status,
+      phase: 'complete',
+      progress: 100,
+      startedAt: Date.now(),
+    });
+    if (noticeTimerRef.current !== null) window.clearTimeout(noticeTimerRef.current);
+    noticeTimerRef.current = window.setTimeout(() => {
+      setNoticeTask((curr) => (curr?.id === id ? null : curr));
+    }, 3200);
+  }, []);
+
+  const raiseFailure = useCallback((title: string, plainReason: string) => {
+    setFailureTask(createFailureTask(title, plainReason));
+    soundEngine.playFailureDoubleTone();
+  }, []);
 
   const pushHologram = useCallback((next: HologramState) => {
     const current = hologramRef.current;
@@ -194,7 +464,6 @@ export default function App() {
           ? args.lon
           : known?.lon;
 
-      // Fallback to real server-side geocoding if coordinates were omitted
       if ((lat === undefined || lon === undefined) && kind !== 'planet') {
         try {
           const resp = await fetch(`/api/geocode?q=${encodeURIComponent(label)}`);
@@ -203,7 +472,6 @@ export default function App() {
               lat?: number;
               lon?: number;
               country?: string;
-              label?: string;
             };
             if (typeof data.lat === 'number' && typeof data.lon === 'number') {
               lat = data.lat;
@@ -212,7 +480,7 @@ export default function App() {
             }
           }
         } catch {
-          // Graceful fallback to whole planet if offline
+          // Honest fallback if geocoder is unreachable
         }
       }
 
@@ -247,7 +515,170 @@ export default function App() {
       const a = cmd.args;
 
       if (cmd.name === 'return_to_core') {
+        setTeachingSession(null);
+        setTravelReport(null);
         pushHologram(CORE_STATE);
+        return;
+      }
+
+      if (cmd.name === 'set_proactive_mode') {
+        const nextQuiet = Boolean(a.quiet);
+        setQuietMode(nextQuiet);
+        saveQuietMode(nextQuiet);
+        if (nextQuiet) setActiveNudge(null);
+        flashNoticeCard(
+          'Proactive Mode',
+          nextQuiet ? 'Quiet mode on — nudges muted.' : 'Normal mode on — nudges restored.'
+        );
+        return;
+      }
+
+      if (cmd.name === 'start_teaching_mode') {
+        const topic = typeof a.topic === 'string' && a.topic.trim() ? a.topic.trim() : 'engine';
+        const lesson = resolveTeachingLesson(topic);
+        lastTeachingNoteKeyRef.current = null;
+        setTravelReport(null);
+        setTeachingSession({
+          lesson,
+          stepIndex: 0,
+          paused: false,
+          waitingForQuestion: false,
+        });
+        pushHologram({
+          subject: lesson.subject,
+          title: lesson.title,
+          subtitle: 'Simplified Animated Illustration',
+          summary: lesson.disclosure,
+          globeTarget: null,
+          globeArc: null,
+          highlightPart: lesson.steps[0]?.partKey ?? null,
+          assetMeta: null,
+          autoRotate: true,
+          updatedAt: Date.now(),
+        });
+        return;
+      }
+
+      if (cmd.name === 'control_teaching_mode') {
+        const action = typeof a.action === 'string' ? a.action : '';
+        if (action === 'stop') {
+          setTeachingSession(null);
+          setHologram((prev) => ({ ...prev, highlightPart: null, updatedAt: Date.now() }));
+          return;
+        }
+        setTeachingSession((curr) => {
+          if (!curr) return curr;
+          if (action === 'pause') {
+            return { ...curr, paused: true, waitingForQuestion: false };
+          }
+          if (action === 'resume') {
+            return { ...curr, paused: false, waitingForQuestion: false };
+          }
+          if (action === 'next') {
+            const nextIdx = Math.min(curr.lesson.steps.length - 1, curr.stepIndex + 1);
+            const nextPart = curr.lesson.steps[nextIdx]?.partKey ?? null;
+            setHologram((prev) => ({ ...prev, highlightPart: nextPart, updatedAt: Date.now() }));
+            return { ...curr, stepIndex: nextIdx, waitingForQuestion: false };
+          }
+          if (action === 'prev') {
+            const prevIdx = Math.max(0, curr.stepIndex - 1);
+            const prevPart = curr.lesson.steps[prevIdx]?.partKey ?? null;
+            setHologram((prev) => ({ ...prev, highlightPart: prevPart, updatedAt: Date.now() }));
+            return { ...curr, stepIndex: prevIdx, waitingForQuestion: false };
+          }
+          return curr;
+        });
+        return;
+      }
+
+      if (cmd.name === 'show_distance_and_travel') {
+        const report = (a.report ?? null) as TravelReport | null;
+        if (!report || !report.origin || !report.destination) return;
+        setShowCamera(false);
+        setTeachingSession(null);
+        setTravelReport(report);
+        pushHologram({
+          subject: 'earth',
+          title: `${report.origin.label} → ${report.destination.label}`,
+          subtitle: `${Math.round(report.greatCircleKm).toLocaleString()} km great-circle`,
+          globeTarget: {
+            label: report.destination.label,
+            country: report.destination.country,
+            kind: 'city',
+            lat: report.destination.lat,
+            lon: report.destination.lon,
+          },
+          globeArc: {
+            origin: {
+              label: report.origin.label,
+              lat: report.origin.lat,
+              lon: report.origin.lon,
+            },
+            destination: {
+              label: report.destination.label,
+              lat: report.destination.lat,
+              lon: report.destination.lon,
+            },
+          },
+          highlightPart: 'beacon',
+          updatedAt: Date.now(),
+        });
+        return;
+      }
+
+      if (cmd.name === 'recall_memory') {
+        void listMemorySnapshot().then((snap) => setMemorySnapshot(snap));
+        return;
+      }
+
+      if (cmd.name === 'request_forget_memory') {
+        const topic = typeof a.topic === 'string' ? a.topic : undefined;
+        void findForgetTarget(topic).then((target) => {
+          if (!target) {
+            flashNoticeCard(
+              'Memory',
+              topic ? `Nothing stored matched "${topic}".` : 'No saved memory items to forget.'
+            );
+            return;
+          }
+          setPendingMemoryAction({ type: 'forget-one', target });
+        });
+        return;
+      }
+
+      if (cmd.name === 'request_clear_memory') {
+        setPendingMemoryAction({ type: 'clear-all' });
+        return;
+      }
+
+      if (cmd.name === 'confirm_memory_action') {
+        const confirmed = Boolean(a.confirmed);
+        const pending = pendingMemoryActionRef.current;
+        if (!pending) return;
+        if (!confirmed) {
+          setPendingMemoryAction(null);
+          flashNoticeCard('Memory', 'Cancelled — nothing was deleted.');
+          return;
+        }
+        setMemoryBusy(true);
+        const run =
+          pending.type === 'clear-all'
+            ? clearAllMemory().then(() => {
+                flashNoticeCard('Memory', 'All stored memory cleared.');
+              })
+            : deleteMemoryItem(pending.target).then(() => {
+                flashNoticeCard('Memory', `Forgot: ${pending.target.label}`);
+              });
+        void run.finally(() => {
+          setPendingMemoryAction(null);
+          setMemoryBusy(false);
+          setMemorySnapshot((curr) => {
+            if (curr) {
+              void listMemorySnapshot().then((refreshed) => setMemorySnapshot(refreshed));
+            }
+            return curr;
+          });
+        });
         return;
       }
 
@@ -308,7 +739,10 @@ export default function App() {
           pushHologram({
             subject: 'custom_glb',
             title: dossier.objectName,
-            subtitle: [dossier.manufacturer, dossier.generation, dossier.year].filter(Boolean).join(' · ') || 'Verified 3D Asset',
+            subtitle:
+              [dossier.manufacturer, dossier.generation, dossier.year]
+                .filter(Boolean)
+                .join(' · ') || 'Verified 3D Asset',
             summary: dossier.spokenDescription || dossier.summary,
             globeTarget: null,
             highlightPart: null,
@@ -352,7 +786,8 @@ export default function App() {
 
       if (cmd.name === 'lookup_verified_model') {
         const asset = (a.asset ?? null) as AssetMetadata | null;
-        const query = typeof a.query === 'string' && a.query.trim() ? a.query.trim() : 'Requested Model';
+        const query =
+          typeof a.query === 'string' && a.query.trim() ? a.query.trim() : 'Requested Model';
 
         if (!asset) {
           pushHologram({
@@ -380,7 +815,9 @@ export default function App() {
           pushHologram({
             subject: 'custom_glb',
             title: asset.objectName,
-            subtitle: [asset.manufacturer, asset.generation, asset.year].filter(Boolean).join(' · ') || 'Verified 3D Asset',
+            subtitle:
+              [asset.manufacturer, asset.generation, asset.year].filter(Boolean).join(' · ') ||
+              'Verified 3D Asset',
             summary: asset.specs?.join(' • '),
             globeTarget: null,
             highlightPart: null,
@@ -405,13 +842,13 @@ export default function App() {
           return;
         }
 
-        // Honest catalog-unloaded verification card — never fake a real brand/model!
         pushHologram({
           subject: 'catalog_card',
           title: asset.objectName,
-          subtitle: [asset.manufacturer, asset.generation, asset.year].filter(Boolean).join(' · ') || 'Catalog Reference',
-          summary:
-            "Sir, I don't currently have a verified 3D model of that exact variant.",
+          subtitle:
+            [asset.manufacturer, asset.generation, asset.year].filter(Boolean).join(' · ') ||
+            'Catalog Reference',
+          summary: "Sir, I don't currently have a verified 3D model of that exact variant.",
           globeTarget: null,
           highlightPart: null,
           assetMeta: asset,
@@ -456,6 +893,8 @@ export default function App() {
         if (!action) return;
 
         if (action === 'close_to_core') {
+          setTeachingSession(null);
+          setTravelReport(null);
           pushHologram(CORE_STATE);
         } else if (action === 'previous_view') {
           goBackHologram();
@@ -491,12 +930,13 @@ export default function App() {
         }
       }
     },
-    [goBackHologram, pushHologram, showGlobePlace, triggerCameraAction]
+    [flashNoticeCard, goBackHologram, pushHologram, showGlobePlace, triggerCameraAction]
   );
 
   const {
     visualState,
     sessionActive,
+    sessionStartedAt,
     isConnecting,
     isMuted,
     wakeWordEnabled,
@@ -508,8 +948,12 @@ export default function App() {
     captionSpeaker,
     errorMessage,
     health,
+    researchInFlight,
+    userSpeaking,
     clearError,
     startLiveSession,
+    sendTextMessage,
+    sendContextNote,
     endLiveSession,
     manualInterrupt,
     toggleWakeWord,
@@ -518,108 +962,96 @@ export default function App() {
     changeVoice,
   } = useJarvisLive({ onHologramCommand: handleHologramCommand });
 
-  const handleRegistryLookup = useCallback(
-    async (rawQuery: string) => {
-      const q = rawQuery.trim();
-      if (!q) return;
-      setRegistryBusy(true);
-      setRegistryFeedback(null);
-      try {
-        const resp = await fetch('/api/research', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ query: q }),
-        });
-        if (!resp.ok) throw new Error('Research failed');
-        const dossier = (await resp.json()) as ResearchDossier;
-        handleHologramCommand({
-          name: 'research_real_world_object',
-          args: { query: q, dossier },
-        });
-      } catch {
-        setRegistryFeedback('Could not reach live research service.');
-      } finally {
-        setRegistryBusy(false);
+  // Surface GLB loading errors on the single failure card + red ring state
+  useEffect(() => {
+    if (glbStatus?.state === 'error' && glbStatus.message) {
+      raiseFailure('3D Model Error', glbStatus.message);
+    }
+  }, [glbStatus, raiseFailure]);
+
+  const executePendingMemoryAction = useCallback(async () => {
+    const pending = pendingMemoryActionRef.current;
+    if (!pending) return;
+    setMemoryBusy(true);
+    try {
+      if (pending.type === 'clear-all') {
+        await clearAllMemory();
+        flashNoticeCard('Memory', 'All stored memory cleared.');
+      } else {
+        await deleteMemoryItem(pending.target);
+        flashNoticeCard('Memory', `Forgot: ${pending.target.label}`);
       }
-    },
-    [handleHologramCommand]
-  );
+      if (memorySnapshot) {
+        setMemorySnapshot(await listMemorySnapshot());
+      }
+    } finally {
+      setPendingMemoryAction(null);
+      setMemoryBusy(false);
+    }
+  }, [flashNoticeCard, memorySnapshot]);
+
+  const handleRequestForgetFromViewer = useCallback((target: MemoryForgetTarget) => {
+    setPendingMemoryAction({ type: 'forget-one', target });
+  }, []);
 
   const handleCompareLookup = useCallback(
     async (leftQuery: string, rightQuery: string) => {
-      setRegistryBusy(true);
-      setRegistryFeedback(null);
       try {
         const resp = await fetch('/api/research/compare', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ leftQuery, rightQuery }),
         });
-        if (!resp.ok) throw new Error('Compare failed');
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
         const comparison = (await resp.json()) as ComparisonPayload;
         handleHologramCommand({
           name: 'compare_models',
           args: { comparison },
         });
       } catch {
-        setRegistryFeedback('Could not complete side-by-side comparison.');
-      } finally {
-        setRegistryBusy(false);
+        raiseFailure('Comparison Failed', 'Could not complete the side-by-side comparison.');
       }
     },
-    [handleHologramCommand]
+    [handleHologramCommand, raiseFailure]
   );
 
-  // Strict honesty rule: never display "Listening" if mic stream or live connection dropped
-  const displayState = (() => {
-    if (
-      visualState === 'listening' &&
-      sessionActive &&
-      (health.liveConnection !== 'ok' || health.micStream === 'error')
-    ) {
-      return health.liveConnection === 'degraded' ? 'reconnecting' : 'unavailable';
+  const handleRefreshWeather = useCallback(async () => {
+    if (weatherBusy) return;
+    setWeatherBusy(true);
+    // Call requestLiveWeather synchronously inside click handler so iOS Safari preserves gesture activation
+    const snap = await requestLiveWeather({
+      force: true,
+      onStage: (stageSnap) => setWeather(stageSnap),
+    });
+    setWeather(snap);
+    setWeatherBusy(false);
+    sendContextNote(buildTimeAndWeatherContext(snap));
+    if (snap.status !== 'ready') {
+      raiseFailure('Weather Unavailable', snap.reason || 'Could not fetch live weather.');
+    } else {
+      setFailureTask((curr) => (curr?.title === 'Weather Unavailable' ? null : curr));
     }
-    return visualState;
-  })();
+  }, [raiseFailure, sendContextNote, weatherBusy]);
 
-  const meta = STATE_META[displayState];
-  const meterPercent = Math.round(Math.min(1, audioLevel) * 100);
-  const isHoloActive = hologram.subject !== 'core';
-
-  const statusCue = (() => {
-    if (isConnecting) return 'Connecting real-time voice...';
-    if (displayState === 'reconnecting') {
-      return health.lastIssue || 'Recovering voice link automatically...';
-    }
-    if (displayState === 'unavailable') {
-      return health.lastIssue || 'Microphone or connection unavailable — tap to retry';
-    }
-    if (displayState === 'interrupted') return 'Paused — listening to you, Sir';
-    if (displayState === 'speaking') return 'Speak anytime or tap the core to interrupt';
-    if (displayState === 'thinking') return 'Processing your request...';
-    if (displayState === 'listening') {
-      return isMuted
-        ? 'Microphone muted — unmute to continue'
-        : 'Speak naturally — ask about Earth, objects, or anything, Sir';
-    }
-    if (wakeWordEnabled) {
-      return 'Say "Jarvis" anywhere in a sentence to begin';
-    }
-    return 'Tap the core to start a live conversation';
-  })();
-
-  const handleCoreClick = () => {
-    if (isConnecting) return;
-    if (visualState === 'speaking') {
-      manualInterrupt();
-      return;
-    }
-    if (sessionActive) {
-      endLiveSession({ playSound: true });
-      return;
-    }
-    void startLiveSession();
-  };
+  const handleManualWeatherSearch = useCallback(
+    async (e?: React.FormEvent) => {
+      e?.preventDefault();
+      if (weatherBusy) return;
+      setWeatherBusy(true);
+      const snap = await fetchWeatherByManualLocation(manualLocationInput, {
+        onStage: (stageSnap) => setWeather(stageSnap),
+      });
+      setWeather(snap);
+      setWeatherBusy(false);
+      sendContextNote(buildTimeAndWeatherContext(snap));
+      if (snap.status !== 'ready') {
+        raiseFailure('Weather Unavailable', snap.reason || 'Could not find that location.');
+      } else {
+        setFailureTask((curr) => (curr?.title === 'Weather Unavailable' ? null : curr));
+      }
+    },
+    [manualLocationInput, raiseFailure, sendContextNote, weatherBusy]
+  );
 
   const handleLocalGlbImport = useCallback(
     (file: File | undefined) => {
@@ -630,12 +1062,14 @@ export default function App() {
       const blobUrl = URL.createObjectURL(file);
       localBlobUrlRef.current = blobUrl;
 
-      const cleanName = file.name.replace(/\.(glb|gltf)$/i, '').replace(/[_-]+/g, ' ').trim() || 'Local 3D Model';
+      const cleanName =
+        file.name.replace(/\.(glb|gltf)$/i, '').replace(/[_-]+/g, ' ').trim() ||
+        'Local 3D Model';
       pushHologram({
         subject: 'custom_glb',
         title: cleanName,
-        subtitle: 'Local Photorealistic PBR Model',
-        summary: `Loaded from ${file.name} with original real-world PBR materials preserved.`,
+        subtitle: 'Local 3D Model',
+        summary: `Loaded from ${file.name}.`,
         globeTarget: null,
         highlightPart: null,
         assetMeta: {
@@ -645,23 +1079,462 @@ export default function App() {
           source: `Local file (${file.name})`,
           license: 'User-provided local asset',
           verificationStatus: 'verified-glb',
+          trustLabel: 'Verified',
           glbUrl: blobUrl,
         },
         updatedAt: Date.now(),
       });
-      setRegistryFeedback(null);
+      setShowSettings(false);
     },
     [pushHologram]
   );
 
-  const activeParts =
-    hologram.subject === 'custom_glb'
-      ? glbParts
-      : (HOLOGRAM_SUBJECT_SPECS[hologram.subject]?.parts ?? []);
+  const handleClearStage = useCallback(() => {
+    setHologram(CORE_STATE);
+    setShowCamera(false);
+    setTeachingSession(null);
+    setTravelReport(null);
+    setGlbStatus(null);
+    setFailureTask(null);
+    setNoticeTask(null);
+    clearError();
+  }, [clearError]);
+  handleClearStageRef.current = handleClearStage;
+
+  // Trigger action for one of the orbital holographic gesture panels
+  const activateHoloPanel = useCallback(
+    (id: HoloPanelItem['id']) => {
+      const idx = HOLO_PANEL_ITEMS.findIndex((item) => item.id === id);
+      if (idx >= 0) {
+        setConfirmedFlashIndex(idx);
+        if (flashTimerRef.current !== null) window.clearTimeout(flashTimerRef.current);
+        flashTimerRef.current = window.setTimeout(() => setConfirmedFlashIndex(null), 420);
+      }
+      setCoreGestureTransform((prev) => ({ ...prev, pulseSeq: prev.pulseSeq + 1 }));
+      if (id === 'voice') {
+        if (sessionActive) {
+          endLiveSession({ playSound: true });
+        } else {
+          void startLiveSession();
+        }
+      } else if (id === 'globe') {
+        setInterfaceMode('core');
+        void showGlobePlace({ label: 'Planet Earth', kind: 'planet' });
+      } else if (id === 'memory') {
+        setInterfaceMode('core');
+        void listMemorySnapshot().then((snap) => setMemorySnapshot(snap));
+      } else if (id === 'camera') {
+        setInterfaceMode('core');
+        setTravelReport(null);
+        setShowCamera((prev) => !prev);
+      }
+    },
+    [endLiveSession, sessionActive, showGlobePlace, startLiveSession]
+  );
+  activatePanelRef.current = activateHoloPanel;
+  executeMemoryConfirmRef.current = () => {
+    void executePendingMemoryAction();
+  };
+
+  // Real-time on-device MediaPipe Gesture Recognizer (independent of AI reasoning; OFF by default)
+  const resetCoreTransform = useCallback(() => {
+    setCoreGestureTransform((prev) => ({
+      ...prev,
+      x: 0,
+      y: 0,
+      rotZ: 0,
+      zoom: 1,
+      active: false,
+      pointer: null,
+    }));
+  }, []);
+
+  const stopGestureControl = useCallback(() => {
+    gestureControllerRef.current?.stop();
+    setGestureEnabled(false);
+    setInterfaceMode('core');
+    resetCoreTransform();
+  }, [resetCoreTransform]);
+
+  const toggleGestureControl = useCallback(async () => {
+    if (gestureEnabled) {
+      stopGestureControl();
+      return;
+    }
+    if (!gestureControllerRef.current) {
+      gestureControllerRef.current = new JarvisGestureController(
+        (event) => {
+          if (event.type === 'activate') {
+            setInterfaceMode('panels');
+            setCoreGestureTransform((prev) => ({
+              ...prev,
+              active: true,
+              pulseSeq: prev.pulseSeq + 1,
+            }));
+            return;
+          }
+          if (event.type === 'deactivate') {
+            setInterfaceMode('core');
+            resetCoreTransform();
+            return;
+          }
+          if (event.type === 'switch_mode') {
+            setInterfaceMode((curr) =>
+              curr === 'core' ? 'panels' : curr === 'panels' ? 'focus' : 'core'
+            );
+            setCoreGestureTransform((prev) => ({
+              ...prev,
+              pulseSeq: prev.pulseSeq + 1,
+            }));
+            return;
+          }
+          if (event.type === 'core_move') {
+            setCoreGestureTransform((prev) => ({
+              ...prev,
+              x: event.nx * 88,
+              y: event.ny * 64,
+              rotZ: Math.max(-36, Math.min(36, prev.rotZ + event.vx * 110)),
+              active: true,
+              pointer: { x: event.px, y: event.py },
+            }));
+            // Navigate orbital holographic panels smoothly using hand quadrant
+            if (interfaceModeRef.current !== 'core') {
+              const qIdx = event.ny < 0 ? (event.nx < 0 ? 0 : 1) : (event.nx < 0 ? 2 : 3);
+              setFocusedPanelIndex(qIdx);
+            }
+            return;
+          }
+          if (event.type === 'pinch_zoom') {
+            setCoreGestureTransform((prev) => ({
+              ...prev,
+              zoom: Math.max(0.76, Math.min(1.42, prev.zoom + event.delta)),
+              active: true,
+            }));
+            gestureHandleRef.current?.zoomBy(event.delta * 2.5);
+            return;
+          }
+          if (event.type === 'pinch_select') {
+            setCoreGestureTransform((prev) => ({ ...prev, pulseSeq: prev.pulseSeq + 1 }));
+            if (interfaceModeRef.current !== 'core') {
+              const target = HOLO_PANEL_ITEMS[focusedPanelIndexRef.current];
+              if (target) activatePanelRef.current(target.id);
+            }
+            return;
+          }
+          if (event.type === 'confirm') {
+            setCoreGestureTransform((prev) => ({ ...prev, pulseSeq: prev.pulseSeq + 1 }));
+            if (pendingMemoryActionRef.current) {
+              executeMemoryConfirmRef.current();
+            } else if (interfaceModeRef.current !== 'core') {
+              const target = HOLO_PANEL_ITEMS[focusedPanelIndexRef.current];
+              if (target) activatePanelRef.current(target.id);
+            }
+            return;
+          }
+          if (event.type === 'scale') {
+            gestureHandleRef.current?.scaleBy(event.delta);
+            return;
+          }
+          if (event.type === 'release') {
+            resetCoreTransform();
+          }
+        },
+        (snap) => {
+          setGestureSnapshot(snap);
+          if (snap.status === 'error') {
+            setGestureEnabled(false);
+            setInterfaceMode('core');
+            resetCoreTransform();
+            raiseFailure('Gesture Mode Off', snap.error || 'Could not start MediaPipe Gesture Recognizer.');
+          }
+        }
+      );
+    }
+    if (gestureSnapshot.status === 'loading') {
+      return;
+    }
+    gestureControllerRef.current.setPreviewElement(
+      showGesturePreview ? gesturePreviewRef.current : null
+    );
+    // Call start() synchronously inside click handler so iOS Safari preserves user activation
+    const ok = await gestureControllerRef.current.start();
+    setGestureEnabled(ok);
+  }, [gestureEnabled, gestureSnapshot.status, raiseFailure, resetCoreTransform, showGesturePreview, stopGestureControl]);
+
+  const toggleGestureControlRef = useRef<() => Promise<void>>(async () => {});
+  toggleGestureControlRef.current = toggleGestureControl;
+
+  // Bind optional hidden-by-default preview video element when toggled in Settings
+  useEffect(() => {
+    gestureControllerRef.current?.setPreviewElement(
+      showGesturePreview && gestureEnabled ? gesturePreviewRef.current : null
+    );
+  }, [gestureEnabled, showGesturePreview]);
+
+  useEffect(() => {
+    return () => {
+      if (flashTimerRef.current !== null) window.clearTimeout(flashTimerRef.current);
+      gestureControllerRef.current?.dispose();
+      gestureControllerRef.current = null;
+    };
+  }, []);
+
+  // Section 13 — Teaching mode part highlight sync, question auto-pause, and timed step advance
+  useEffect(() => {
+    if (!teachingSession) {
+      lastTeachingNoteKeyRef.current = null;
+      return;
+    }
+    const step = teachingSession.lesson.steps[teachingSession.stepIndex];
+    if (!step) return;
+    setHologram((prev) =>
+      prev.highlightPart === step.partKey
+        ? prev
+        : { ...prev, highlightPart: step.partKey, updatedAt: Date.now() }
+    );
+    const key = `${teachingSession.lesson.id}:${teachingSession.stepIndex}`;
+    if (sessionActive && lastTeachingNoteKeyRef.current !== key) {
+      lastTeachingNoteKeyRef.current = key;
+      sendContextNote(
+        `[TEACHING STEP ${teachingSession.stepIndex + 1}/${teachingSession.lesson.steps.length} — ${step.label}]: ${step.line}`
+      );
+    }
+  }, [sendContextNote, sessionActive, teachingSession]);
+
+  useEffect(() => {
+    if (userSpeaking && teachingSession && !teachingSession.paused) {
+      setTeachingSession((curr) =>
+        curr && !curr.paused ? { ...curr, paused: true, waitingForQuestion: true } : curr
+      );
+    }
+  }, [teachingSession, userSpeaking]);
+
+  useEffect(() => {
+    if (
+      !teachingSession ||
+      teachingSession.paused ||
+      userSpeaking ||
+      visualState === 'speaking' ||
+      teachingSession.stepIndex >= teachingSession.lesson.steps.length - 1
+    ) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setTeachingSession((curr) => {
+        if (!curr || curr.paused) return curr;
+        const nextIdx = Math.min(curr.lesson.steps.length - 1, curr.stepIndex + 1);
+        return { ...curr, stepIndex: nextIdx, waitingForQuestion: false };
+      });
+    }, 6500);
+    return () => window.clearTimeout(timer);
+  }, [teachingSession, userSpeaking, visualState]);
+
+  // Section 12 — Proactive Jarvis nudges (1 short line, max 1 at a time, never repeat, never interrupt)
+  useEffect(() => {
+    stageChangedAtRef.current = Date.now();
+  }, [hologram.subject]);
+
+  useEffect(() => {
+    if (quietMode || userSpeaking) {
+      setActiveNudge(null);
+      if (nudgeDismissTimerRef.current !== null) {
+        window.clearTimeout(nudgeDismissTimerRef.current);
+        nudgeDismissTimerRef.current = null;
+      }
+    }
+  }, [quietMode, userSpeaking]);
+
+  useEffect(() => {
+    if (!activeNudge) return;
+    if (nudgeDismissTimerRef.current !== null) {
+      window.clearTimeout(nudgeDismissTimerRef.current);
+    }
+    nudgeDismissTimerRef.current = window.setTimeout(() => {
+      setActiveNudge((curr) => (curr?.id === activeNudge.id ? null : curr));
+    }, 10000);
+    return () => {
+      if (nudgeDismissTimerRef.current !== null) {
+        window.clearTimeout(nudgeDismissTimerRef.current);
+      }
+    };
+  }, [activeNudge]);
+
+  useEffect(() => {
+    if (quietMode) return;
+    let cancelled = false;
+    const runCheck = async () => {
+      if (cancelled || activeNudge || userSpeaking || visualState === 'speaking') return;
+      const mem = await listMemorySnapshot().catch(() => null);
+      if (cancelled) return;
+      const elapsedSec = sessionStartedAt
+        ? Math.floor((Date.now() - sessionStartedAt) / 1000)
+        : Math.floor((Date.now() - stageChangedAtRef.current) / 1000);
+      const next = pickProactiveNudge({
+        quietMode,
+        isUserSpeaking: userSpeaking,
+        isJarvisSpeaking: false,
+        hologramSubject: hologramRef.current.subject,
+        memory: mem,
+        weather,
+        sessionElapsedSec: elapsedSec,
+      });
+      if (next && !cancelled) setActiveNudge(next);
+    };
+    const stageTimer = window.setTimeout(() => void runCheck(), 2600);
+    const interval = window.setInterval(() => void runCheck(), 18000);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(stageTimer);
+      window.clearInterval(interval);
+    };
+  }, [activeNudge, hologram.subject, quietMode, sessionStartedAt, userSpeaking, visualState, weather]);
+
+  const handleCoreClick = useCallback(() => {
+    soundEngine.unlock();
+    if (isConnecting) return;
+    if (visualState === 'speaking') {
+      manualInterrupt();
+      return;
+    }
+    if (sessionActive) {
+      endLiveSession({ playSound: true });
+      return;
+    }
+    clearError();
+    setFailureTask(null);
+    void startLiveSession();
+  }, [clearError, endLiveSession, isConnecting, manualInterrupt, sessionActive, startLiveSession, visualState]);
+
+  const handlePromptSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const text = promptInput.trim();
+    if (!text) return;
+    setPromptInput('');
+    clearError();
+    setFailureTask(null);
+    sendTextMessage(text);
+  };
+
+  // Strict honesty: never show "Listening" if mic or connection dropped
+  const displayState = useMemo(() => {
+    if (
+      visualState === 'listening' &&
+      sessionActive &&
+      (health.liveConnection !== 'ok' || health.micStream === 'error')
+    ) {
+      return health.liveConnection === 'degraded' ? 'reconnecting' : 'unavailable';
+    }
+    return visualState;
+  }, [health.liveConnection, health.micStream, sessionActive, visualState]);
+
+  const isHoloActive = hologram.subject !== 'core';
+  const is3DStageActive =
+    isHoloActive &&
+    hologram.subject !== 'catalog_card' &&
+    hologram.subject !== 'research_card' &&
+    hologram.subject !== 'comparison_card';
+
+  const workTaskStartedAtRef = useRef<number | null>(null);
+  const isWorkInFlight = Boolean(researchInFlight?.active || glbStatus?.state === 'loading');
+  if (isWorkInFlight && workTaskStartedAtRef.current === null) {
+    workTaskStartedAtRef.current = Date.now();
+  } else if (!isWorkInFlight && workTaskStartedAtRef.current !== null) {
+    workTaskStartedAtRef.current = null;
+  }
+
+  // Single task card at a time (priority: failure > active real search/GLB load > brief notice)
+  const activeCard: ActiveTaskCardState | null = useMemo(() => {
+    if (errorMessage) {
+      return createFailureTask('Voice Unavailable', errorMessage);
+    }
+    if (failureTask) return failureTask;
+    if (researchInFlight?.active) {
+      return {
+        id: 'research-active',
+        title: 'Model Discovery',
+        status: `Searching Sketchfab · Poly Pizza · NASA${
+          researchInFlight.query ? ` for "${researchInFlight.query}"` : ''
+        }…`,
+        phase: 'working',
+        progress: null,
+        startedAt: workTaskStartedAtRef.current ?? Date.now(),
+      };
+    }
+    if (glbStatus?.state === 'loading') {
+      return {
+        id: 'glb-loading',
+        title: 'Loading Model',
+        status: glbStatus.message || 'Fetching GLB geometry…',
+        phase: 'working',
+        progress: null,
+        startedAt: workTaskStartedAtRef.current ?? Date.now(),
+      };
+    }
+    return noticeTask;
+  }, [errorMessage, failureTask, glbStatus, noticeTask, researchInFlight]);
+
+  const hasFailure = activeCard?.phase === 'error' || displayState === 'unavailable';
+  const coreMode = resolveCoreMotionMode(displayState, hasFailure);
+
+  // Morph core to bottom-left corner badge whenever a hologram, camera, panel, or task card is visible
+  const coreCompact =
+    isHoloActive ||
+    showCamera ||
+    Boolean(travelReport) ||
+    Boolean(teachingSession) ||
+    Boolean(activeCard && activeCard.phase === 'working') ||
+    Boolean(memorySnapshot) ||
+    showNeedsSetup;
+
+  // Soft whoosh when core morphs between center and compact corner badge
+  useEffect(() => {
+    if (wasCompactRef.current === null) {
+      wasCompactRef.current = coreCompact;
+      return;
+    }
+    if (wasCompactRef.current !== coreCompact) {
+      wasCompactRef.current = coreCompact;
+      soundEngine.playMorphWhoosh();
+    }
+  }, [coreCompact]);
+
+  const connectionLabel = useMemo(() => {
+    if (health.network === 'offline') return 'Offline' as const;
+    if (hasFailure) return 'Error' as const;
+    if (isConnecting) return 'Connecting' as const;
+    if (displayState === 'reconnecting') return 'Reconnecting' as const;
+    if (sessionActive && health.liveConnection === 'ok') return 'Connected' as const;
+    return 'Standby' as const;
+  }, [displayState, hasFailure, health.liveConnection, health.network, isConnecting, sessionActive]);
+
+  const activeStartedAt = sessionStartedAt ?? (activeCard?.phase === 'working' ? activeCard.startedAt : null);
+  const localClock = useMemo(() => getLocalTimeSnapshot(), [showSettings]);
+
+  const handleDismissCard = useCallback(() => {
+    if (errorMessage) clearError();
+    if (failureTask) setFailureTask(null);
+    if (noticeTask) setNoticeTask(null);
+  }, [clearError, errorMessage, failureTask, noticeTask]);
+
+  const hasActiveSurface =
+    isHoloActive ||
+    showCamera ||
+    Boolean(travelReport) ||
+    Boolean(teachingSession) ||
+    Boolean(memorySnapshot) ||
+    showNeedsSetup ||
+    showSettings ||
+    Boolean(pendingMemoryAction) ||
+    Boolean(activeCard);
 
   return (
-    <div className="jarvis-bg relative h-dvh w-screen overflow-hidden flex flex-col text-slate-100 select-none">
-      {/* Hidden local GLB/GLTF file input for user-provided photorealistic assets */}
+    <div
+      className="relative h-dvh w-screen overflow-hidden jarvis-bg text-[#e6f7ff] select-none"
+      onDoubleClick={(e) => {
+        if (e.target === e.currentTarget) setShowSettings(true);
+      }}
+    >
+      {/* Hidden local GLB file input triggered only from Settings / honest model cards */}
       <input
         ref={fileInputRef}
         type="file"
@@ -674,165 +1547,17 @@ export default function App() {
         }}
       />
 
-      {/* Whisper-quiet hairline electric-blue HUD framing echoing the Marvel JARVIS reference */}
-      <div className="pointer-events-none fixed inset-0 z-0 overflow-hidden" aria-hidden="true">
-        <div className="hidden sm:block absolute top-14 left-8 right-[26%] h-[1px] bg-gradient-to-r from-[#0e6fd1]/65 via-[#00c8ff]/28 to-transparent" />
-        <div className="hidden sm:block absolute top-[54px] left-8 w-28 h-[3px] bg-gradient-to-r from-[#38bdf8]/70 to-transparent" />
-        <div className="hidden md:block absolute top-28 bottom-24 left-8 w-[1px] bg-gradient-to-b from-transparent via-[#0e6fd1]/35 to-transparent" />
-        <div className="hidden md:block absolute top-24 bottom-24 right-8 w-[1px] bg-gradient-to-b from-transparent via-[#0e6fd1]/30 to-transparent" />
-        <div className="hidden lg:block absolute top-[18%] bottom-[18%] left-[16%] right-[16%] border-x border-[#00c8ff]/10" />
-        <div className="hidden sm:block absolute bottom-16 left-8 right-24 h-[1px] bg-gradient-to-r from-[#00b4ff]/40 via-[#0b4c96]/20 to-transparent" />
-        <svg
-          viewBox="0 0 80 80"
-          className="hidden sm:block absolute bottom-4 right-5 w-16 h-16 opacity-40"
-        >
-          <circle cx="40" cy="40" r="32" fill="none" stroke="#1aa7ff" strokeWidth="0.7" strokeDasharray="18 8 6 8" />
-          <circle cx="40" cy="40" r="22" fill="none" stroke="#00d9ff" strokeWidth="0.9" strokeDasharray="10 6" />
-          <circle cx="40" cy="40" r="10" fill="none" stroke="#a5f3fc" strokeWidth="1.2" />
-          <line x1="40" y1="2" x2="40" y2="16" stroke="#1aa7ff" strokeWidth="0.7" />
-          <line x1="40" y1="64" x2="40" y2="78" stroke="#1aa7ff" strokeWidth="0.7" />
-          <line x1="2" y1="40" x2="16" y2="40" stroke="#1aa7ff" strokeWidth="0.7" />
-          <line x1="64" y1="40" x2="78" y2="40" stroke="#1aa7ff" strokeWidth="0.7" />
-        </svg>
-      </div>
-
-      {/* Minimal Floating Top Bar */}
-      <header className="relative z-30 shrink-0 pt-safe px-4 sm:px-8 h-16 flex items-center justify-between gap-4">
-        <div className="flex items-center gap-3 min-w-0">
-          <span
-            className="text-lg sm:text-xl font-semibold tracking-[0.22em] text-[#cff6ff] whitespace-nowrap shrink-0"
-            style={{ fontFamily: 'var(--font-display)' }}
-          >
-            JARVIS
-          </span>
-
-          {isHoloActive && (
-            <button
-              type="button"
-              onClick={() => pushHologram(CORE_STATE)}
-              className="min-h-[32px] px-2.5 rounded-full border border-cyan-400/35 bg-[#040d1d]/90 text-[11px] font-medium text-cyan-100 inline-flex items-center gap-1 hover:border-cyan-200/70 transition-colors cursor-pointer whitespace-nowrap"
-            >
-              <ChevronLeft className="w-3.5 h-3.5" />
-              <span>Core</span>
-            </button>
-          )}
-
-          {(displayState === 'reconnecting' || displayState === 'unavailable') && (
-            <span
-              className={`hidden md:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[10px] font-mono uppercase tracking-wider ${
-                displayState === 'reconnecting'
-                  ? 'border-amber-400/35 bg-amber-500/12 text-amber-200'
-                  : 'border-rose-400/35 bg-rose-500/12 text-rose-200'
-              }`}
-            >
-              {displayState === 'reconnecting' ? 'Reconnecting' : 'Voice Issue'}
-            </span>
-          )}
-        </div>
-
-        <div className="flex items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={() => void toggleWakeWord()}
-            disabled={!wakeWordSupported && !wakeWordEnabled}
-            aria-pressed={wakeWordEnabled}
-            aria-label={
-              wakeWordEnabled
-                ? 'Disable Jarvis wake word'
-                : 'Enable Jarvis wake word'
-            }
-            className={`min-h-[40px] px-3 sm:px-3.5 py-1.5 rounded-full border text-xs font-medium inline-flex items-center gap-2 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300/80 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
-              wakeWordEnabled
-                ? 'border-cyan-400/60 bg-cyan-500/20 text-[#e6f7ff]'
-                : 'border-cyan-500/25 bg-[#040d1d]/90 text-slate-300 hover:text-white hover:border-cyan-400/50'
-            }`}
-          >
-            <Radio
-              className={`w-3.5 h-3.5 ${
-                wakeWordEnabled ? 'text-cyan-300' : 'text-slate-400'
-              }`}
-            />
-            <span>{wakeWordEnabled ? 'Wake On' : 'Wake Word'}</span>
-          </button>
-
-          <select
-            aria-label="Jarvis voice profile"
-            value={selectedVoice}
-            onChange={(e) => changeVoice(e.target.value as JarvisVoice)}
-            className="hidden sm:block min-h-[40px] rounded-full bg-[#040d1d]/90 border border-cyan-500/25 px-3.5 py-1.5 text-xs font-medium text-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300/80 cursor-pointer"
-          >
-            {VOICE_OPTIONS.map((v) => (
-              <option key={v.id} value={v.id} className="bg-[#040d1d] text-slate-100">
-                {v.label}
-              </option>
-            ))}
-          </select>
-
-          <button
-            type="button"
-            onClick={() => setShowInfo((prev) => !prev)}
-            aria-expanded={showInfo}
-            aria-label="Voice, wake word, and hologram settings"
-            className={`min-h-[40px] min-w-[40px] rounded-full border inline-flex items-center justify-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300/80 shrink-0 cursor-pointer ${
-              showInfo
-                ? 'border-cyan-400/60 bg-cyan-500/20 text-[#e6f7ff]'
-                : 'border-cyan-500/25 bg-[#040d1d]/90 text-slate-300 hover:text-white'
-            }`}
-          >
-            <Info className="w-4 h-4" />
-          </button>
-        </div>
-      </header>
-
-      {/* Center Full-Screen Stage */}
-      <main className="relative flex-1 min-h-0 flex flex-col items-center justify-center px-6 pb-8">
-        {/* Error Toast */}
-        {errorMessage && (
-          <div
-            role="alert"
-            className="absolute top-2 left-1/2 -translate-x-1/2 z-40 w-[min(92vw,520px)] px-4 py-3 rounded-2xl bg-[#1A0D12]/95 border border-rose-400/35 text-xs sm:text-sm text-rose-100 flex items-center justify-between gap-3"
-          >
-            <span className="leading-snug">{errorMessage}</span>
-            <div className="flex items-center gap-2 shrink-0">
-              <button
-                type="button"
-                onClick={() => {
-                  clearError();
-                  void startLiveSession();
-                }}
-                className="min-h-[34px] px-3 rounded-lg bg-rose-400/20 hover:bg-rose-400/30 border border-rose-300/35 text-xs font-medium text-white cursor-pointer"
-              >
-                Retry
-              </button>
-              <button
-                type="button"
-                onClick={clearError}
-                className="min-h-[34px] px-2 text-xs text-rose-300 hover:text-white cursor-pointer"
-              >
-                Dismiss
-              </button>
-            </div>
-          </div>
-        )}
-
-        {/* Always-Mounted Genuine 3D WebGL Stage (Core + Earth + Schematics + Photorealistic PBR GLB) */}
-        <div
-          className={`absolute inset-0 z-10 transition-opacity duration-300 ${
-            hologram.subject === 'catalog_card' ||
-            hologram.subject === 'research_card' ||
-            hologram.subject === 'comparison_card'
-              ? 'opacity-18 pointer-events-none'
-              : 'opacity-100 pointer-events-auto'
-          }`}
-        >
+      {/* z-10: Mount Three.js hologram stage ONLY when a 3D model/globe/schematic is active */}
+      {is3DStageActive && (
+        <div className="fixed inset-0 z-10">
           <HologramViewport
             hologram={hologram}
             visualState={displayState}
             audioLevel={audioLevel}
             cameraSignal={cameraSignal}
+            gestureHandleRef={gestureHandleRef}
             onCoreClick={handleCoreClick}
             onGlbStatus={setGlbStatus}
-            onGlbPartsDiscovered={setGlbParts}
             onAutoRotateChange={(active) =>
               setHologram((prev) =>
                 prev.autoRotate === active ? prev : { ...prev, autoRotate: active }
@@ -840,864 +1565,1082 @@ export default function App() {
             }
           />
         </div>
+      )}
 
-        {/* Minimal Hologram Readout + Honest Credit & License Line (Top-Left, non-occluding) */}
-        {isHoloActive &&
-          hologram.subject !== 'catalog_card' &&
-          hologram.subject !== 'research_card' &&
-          hologram.subject !== 'comparison_card' && (
-          <div className="absolute top-2 left-4 sm:left-8 z-20 max-w-[300px] sm:max-w-sm">
-            <p className="text-[10px] font-mono uppercase tracking-[0.2em] text-cyan-300">
-              {hologram.subtitle || 'Holographic Projection'}
-            </p>
-            <h1
-              className="mt-0.5 text-lg sm:text-2xl font-semibold text-[#e6f7ff] leading-tight"
-              style={{ fontFamily: 'var(--font-display)' }}
-            >
-              {hologram.title}
-            </h1>
-            {hologram.subject === 'custom_glb' && (
+      {/* z-22: Hidden-by-default holographic panels orbiting the core (revealed via Open Palm / Victory) */}
+      <HologramGestureLayer
+        visible={interfaceMode !== 'core' && !is3DStageActive}
+        mode={interfaceMode}
+        focusedIndex={focusedPanelIndex}
+        confirmedFlashIndex={confirmedFlashIndex}
+        voiceActive={sessionActive}
+        weather={weather}
+        onSelect={activateHoloPanel}
+      />
+
+      {/* z-25: Pure iconic Iron Man electric-blue JARVIS reactor core (zero text, zero labels, zero clutter) */}
+      <MinimalCore
+        mode={coreMode}
+        audioLevel={audioLevel}
+        compact={coreCompact}
+        gestureTransform={coreGestureTransform}
+        onClick={handleCoreClick}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          setShowSettings(true);
+        }}
+        ariaLabel={
+          visualState === 'speaking'
+            ? 'Interrupt Jarvis'
+            : sessionActive
+              ? 'End Jarvis voice session'
+              : 'Start Jarvis voice conversation'
+        }
+      />
+
+      {/* z-30: Minimal real-time local clock & fetched weather readout (top-left, hidden when 3D hologram/teaching owns slot) */}
+      {!is3DStageActive && !teachingSession && (
+        <LiveClock
+          weather={weather}
+          onOpenWeatherSettings={() => setShowSettings(true)}
+        />
+      )}
+
+      {/* z-30: Dedicated Microphone Mute/Unmute button near central core (independent of hand gestures) */}
+      <button
+        type="button"
+        disabled={isConnecting}
+        onClick={() => {
+          if (sessionActive) {
+            toggleMute();
+          } else {
+            void startLiveSession();
+          }
+        }}
+        aria-pressed={sessionActive && !isMuted}
+        aria-label={
+          isConnecting
+            ? 'Connecting microphone'
+            : sessionActive
+              ? isMuted
+                ? 'Unmute microphone and resume listening'
+                : 'Mute microphone and stop listening'
+              : 'Enable microphone and start listening'
+        }
+        title={
+          sessionActive
+            ? isMuted
+              ? 'Microphone muted — tap to unmute'
+              : 'Microphone live — tap to mute'
+            : 'Microphone standby — tap to listen'
+        }
+        className={`fixed left-1/2 -translate-x-1/2 z-[28] h-10 w-10 rounded-full border flex items-center justify-center transition-all duration-300 cursor-pointer disabled:opacity-45 bg-[#010409]/82 ${
+          hasActiveSurface || sessionActive ? 'bottom-[7.5rem]' : 'bottom-6 sm:bottom-8'
+        } ${
+          sessionActive && !isMuted
+            ? 'border-[#00CFFF] text-[#EAFBFF] shadow-[0_0_18px_rgba(0,207,255,0.55)] hover:shadow-[0_0_24px_rgba(0,207,255,0.8)]'
+            : isMuted
+              ? 'border-[#e06c75]/75 text-[#f09ca3] shadow-[0_0_12px_rgba(224,108,117,0.3)] hover:border-[#f09ca3]'
+              : 'border-[#00A6FF]/42 text-[#A8E8FF] hover:border-[#00CFFF] hover:text-[#EAFBFF] hover:shadow-[0_0_14px_rgba(0,166,255,0.35)]'
+        }`}
+      >
+        {isMuted ? (
+          <>
+            <MicOff className="w-4 h-4" />
+            <span
+              aria-hidden="true"
+              className="absolute top-1 right-1 w-2 h-2 rounded-full bg-[#e06c75] shadow-[0_0_6px_#e06c75]"
+            />
+          </>
+        ) : (
+          <Mic className="w-4 h-4" />
+        )}
+      </button>
+
+      {/* z-30: Model credit + trust badge (top-left, hidden while TeachingOverlay owns that slot) */}
+      {is3DStageActive && !teachingSession && (
+        <div className="fixed top-4 left-4 sm:left-6 z-30 max-w-[min(70vw,340px)] pointer-events-none">
+          <p className="text-[10px] font-mono uppercase tracking-[0.22em] text-[#00CFFF]">
+            {hologram.subtitle || 'Hologram'}
+          </p>
+          <h1
+            className="mt-0.5 text-xl sm:text-2xl font-normal text-[#EAFBFF] leading-tight tracking-wide"
+            style={{ fontFamily: 'var(--font-display)' }}
+          >
+            {hologram.title}
+          </h1>
+
+          {hologram.subject === 'custom_glb' && (() => {
+            const badge = getTrustBadgeMeta(hologram.assetMeta?.trustLabel || 'Verified');
+            const BadgeIcon = badge.label === 'Verified' ? ShieldCheck : ShieldAlert;
+            return (
               <div className="mt-1 flex flex-wrap items-center gap-1.5">
-                {(() => {
-                  const lbl = hologram.assetMeta?.trustLabel || 'Verified';
-                  const cls =
-                    lbl === 'Verified'
-                      ? 'border-emerald-400/40 bg-emerald-500/12 text-emerald-300'
-                      : lbl === 'Reconstructed'
-                        ? 'border-sky-400/40 bg-sky-500/12 text-sky-200'
-                        : 'border-amber-400/40 bg-amber-500/12 text-amber-200';
-                  const BadgeIcon = lbl === 'Verified' ? ShieldCheck : ShieldAlert;
-                  return (
-                    <span
-                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[10px] font-mono uppercase tracking-wider ${cls}`}
-                    >
-                      <BadgeIcon className="w-3 h-3" />
-                      <span>{lbl}</span>
-                    </span>
-                  );
-                })()}
+                <span
+                  title={badge.description}
+                  className={`inline-flex items-center gap-1 px-2 py-0.5 border text-[9px] font-mono uppercase tracking-[0.14em] ${badge.badgeClass}`}
+                >
+                  <BadgeIcon className="w-3 h-3" />
+                  <span>{badge.label}</span>
+                </span>
                 {glbStatus?.cached && (
-                  <span className="text-[9px] font-mono uppercase text-cyan-300/80">
-                    Instant Cache
+                  <span className="text-[9px] font-mono uppercase text-[#00CFFF]/75">
+                    Cached
                   </span>
                 )}
               </div>
-            )}
-            {hologram.subject === 'wireframe_placeholder' && (
-              <p className="mt-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-amber-400/40 bg-amber-500/12 text-[10px] font-mono uppercase tracking-wider text-amber-200">
-                <ShieldAlert className="w-3 h-3" />
-                <span>Approximate · No Free GLB Found</span>
-              </p>
-            )}
-            {SCHEMATIC_SUBJECTS.has(hologram.subject) && (
-              <p className="mt-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-sky-400/35 bg-sky-500/12 text-[10px] font-mono uppercase tracking-wider text-sky-200">
-                <span>Reconstructed · Reference Schematic</span>
-              </p>
-            )}
-            {glbStatus && glbStatus.state !== 'loaded' && (
-              <p
-                className={`mt-1 text-[11px] ${
-                  glbStatus.state === 'error' ? 'text-rose-300' : 'text-cyan-200'
-                }`}
-              >
-                {glbStatus.message}
-              </p>
-            )}
-            {hologram.globeTarget && hologram.globeTarget.kind !== 'planet' && (
-              <p className="mt-1 text-[11px] font-mono text-cyan-300/90 tabular-nums">
-                {formatCoord(hologram.globeTarget.lat, hologram.globeTarget.lon)}
-              </p>
-            )}
-            {hologram.highlightPart && (
-              <p className="mt-1 text-xs text-slate-200">
-                Focus: <span className="text-cyan-200 capitalize">{hologram.highlightPart.replace(/_/g, ' ')}</span>
-              </p>
-            )}
-            {hologram.summary && (
-              <p className="mt-1.5 text-xs text-slate-300/90 leading-snug line-clamp-2">
-                {hologram.summary}
-              </p>
-            )}
-            {hologram.subject === 'custom_glb' && hologram.assetMeta && (
-              <div className="mt-2 pt-1.5 border-t border-cyan-400/20 text-[10px] text-slate-300/90 space-y-0.5">
+            );
+          })()}
+
+          {hologram.subject === 'wireframe_placeholder' && (
+            <p className="mt-1 inline-flex items-center gap-1 px-2 py-0.5 border border-[#00A6FF]/35 text-[9px] font-mono uppercase tracking-[0.14em] text-[#A8E8FF]">
+              <ShieldAlert className="w-3 h-3" />
+              <span>Approximate · Wireframe</span>
+            </p>
+          )}
+
+          {SCHEMATIC_SUBJECTS.has(hologram.subject) && (
+            <p className="mt-1 inline-flex items-center gap-1 px-2 py-0.5 border border-[#00A6FF]/35 text-[9px] font-mono uppercase tracking-[0.14em] text-[#A8E8FF]">
+              Reconstructed · Schematic
+            </p>
+          )}
+
+          {hologram.globeTarget && hologram.globeTarget.kind !== 'planet' && (
+            <p className="mt-1 text-[10px] font-mono text-[#00CFFF]/85 tabular-nums">
+              {formatCoord(hologram.globeTarget.lat, hologram.globeTarget.lon)}
+            </p>
+          )}
+
+          {hologram.subject === 'custom_glb' && hologram.assetMeta && (() => {
+            const credit = formatModelCredit(hologram.assetMeta);
+            return (
+              <div className="mt-2 pt-1.5 border-t border-[#00A6FF]/22 text-[10px] text-[#A8E8FF]/80 space-y-0.5">
                 <p>
-                  <span className="text-cyan-300">{hologram.assetMeta.website || 'Local GLB'}</span>
+                  <span className="text-[#00CFFF]">{credit.website}</span>
                   {' · '}
-                  <span>{hologram.assetMeta.objectName}</span>
+                  <span>{credit.modelName}</span>
                   {' by '}
-                  <span className="text-slate-100">{hologram.assetMeta.author || hologram.assetMeta.source}</span>
+                  <span className="text-[#EAFBFF]">{credit.author}</span>
                   {' · '}
-                  <span className="text-sky-200">{hologram.assetMeta.license}</span>
+                  <span className="text-[#A8E8FF]">{credit.license}</span>
                 </p>
-                {hologram.assetMeta.sourceUrl && /^https:\/\//.test(hologram.assetMeta.sourceUrl) && (
+                {credit.sourceUrl && (
                   <a
-                    href={hologram.assetMeta.sourceUrl}
+                    href={credit.sourceUrl}
                     target="_blank"
                     rel="noreferrer"
-                    className="inline-flex items-center gap-1 text-cyan-300 hover:underline pointer-events-auto"
+                    className="inline-block text-[#00CFFF] hover:text-[#EAFBFF] hover:underline pointer-events-auto"
                   >
-                    <span>Source &amp; License</span>
+                    Source &amp; License
                   </a>
                 )}
-                {hologram.assetMeta.limitationNote && (
-                  <p className="text-amber-200/80 leading-snug">
-                    {hologram.assetMeta.limitationNote}
-                  </p>
+                {credit.limitationNote && (
+                  <p className="text-[#A8E8FF]/70 leading-snug">{credit.limitationNote}</p>
                 )}
               </div>
-            )}
+            );
+          })()}
+        </div>
+      )}
+
+      {/* z-30: Single thin-outlined task / failure card (strictly one card at a time) */}
+      {activeCard && (
+        <div className="fixed top-14 left-1/2 -translate-x-1/2 z-30">
+          <TaskStatusCard
+            task={activeCard}
+            onDismiss={activeCard.phase === 'working' ? undefined : handleDismissCard}
+            onRetry={
+              activeCard.phase === 'error'
+                ? () => {
+                    handleDismissCard();
+                    if (activeCard.title === 'Weather Unavailable') {
+                      void handleRefreshWeather();
+                    } else {
+                      void startLiveSession();
+                    }
+                  }
+                : undefined
+            }
+          />
+        </div>
+      )}
+
+      {/* z-30: Real Camera feed panel */}
+      {showCamera && (
+        <CameraPanel
+          onClose={() => setShowCamera(false)}
+          onError={(reason) => raiseFailure('Camera Unavailable', reason)}
+        />
+      )}
+
+      {/* z-30: Section 13 — Interactive Teaching Walkthrough */}
+      {teachingSession && (
+        <TeachingOverlay
+          session={teachingSession}
+          onTogglePause={() =>
+            setTeachingSession((curr) =>
+              curr ? { ...curr, paused: !curr.paused, waitingForQuestion: false } : curr
+            )
+          }
+          onPrev={() =>
+            setTeachingSession((curr) =>
+              curr
+                ? {
+                    ...curr,
+                    stepIndex: Math.max(0, curr.stepIndex - 1),
+                    waitingForQuestion: false,
+                  }
+                : curr
+            )
+          }
+          onNext={() =>
+            setTeachingSession((curr) =>
+              curr
+                ? {
+                    ...curr,
+                    stepIndex: Math.min(curr.lesson.steps.length - 1, curr.stepIndex + 1),
+                    waitingForQuestion: false,
+                  }
+                : curr
+            )
+          }
+          onClose={() => {
+            setTeachingSession(null);
+            setHologram((prev) => ({ ...prev, highlightPart: null, updatedAt: Date.now() }));
+          }}
+        />
+      )}
+
+      {/* z-30: Section 15 — Distance & Travel Side Panel */}
+      {travelReport && (
+        <TravelPanel
+          report={travelReport}
+          onClose={() => {
+            setTravelReport(null);
+            setHologram((prev) => ({ ...prev, globeArc: null, updatedAt: Date.now() }));
+          }}
+        />
+      )}
+
+      {/* z-30: Section 11 — Subtle bronze on-device hand tracking indicator */}
+      <GestureIndicator snapshot={gestureSnapshot} onStop={stopGestureControl} />
+
+      {/* z-30: Grounded Research / Comparison / Catalog panels (voice or text triggered only) */}
+      {hologram.subject === 'research_card' && hologram.research && (
+        <div className="fixed inset-0 z-30 flex items-center justify-center p-4 pb-20 pointer-events-none">
+          <div className="pointer-events-auto">
+            <ResearchCardOverlay
+              dossier={hologram.research}
+              onClose={() => pushHologram(CORE_STATE)}
+              onLoadLocalGlb={() => fileInputRef.current?.click()}
+              onViewDirectGlb={
+                hologram.research.directModelSource
+                  ? () => {
+                      const direct = hologram.research!.directModelSource!;
+                      pushHologram({
+                        subject: 'custom_glb',
+                        title: hologram.research!.objectName,
+                        subtitle: `${direct.website} · ${direct.license}`,
+                        summary: hologram.research!.spokenDescription || hologram.research!.summary,
+                        globeTarget: null,
+                        highlightPart: null,
+                        exploded: false,
+                        autoRotate: true,
+                        renderStyle: 'hologram',
+                        assetMeta: {
+                          id: `direct-${hologram.research!.objectName.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`,
+                          objectName: direct.name,
+                          category: 'mechanical',
+                          source: `${direct.website} — ${direct.author}`,
+                          website: direct.website,
+                          author: direct.author,
+                          sourceUrl: direct.url,
+                          license: direct.license,
+                          verificationStatus: 'verified-glb',
+                          trustLabel: direct.trustLabel,
+                          limitationNote: direct.limitationNote,
+                          glbUrl: direct.downloadUrl,
+                        },
+                        research: hologram.research,
+                        updatedAt: Date.now(),
+                      });
+                    }
+                  : undefined
+              }
+              onViewPlaceholder={() => {
+                pushHologram({
+                  subject: 'wireframe_placeholder',
+                  title: hologram.research!.objectName,
+                  subtitle: 'Approximate · Wireframe Placeholder',
+                  summary:
+                    hologram.research!.spokenDescription ||
+                    `No free downloadable GLB matched ${hologram.research!.objectName}.`,
+                  globeTarget: null,
+                  highlightPart: null,
+                  autoRotate: true,
+                  research: hologram.research,
+                  updatedAt: Date.now(),
+                });
+              }}
+              onCompare={(other) => void handleCompareLookup(hologram.research!.objectName, other)}
+              onShowOnGlobe={
+                hologram.research.geoLocation
+                  ? () => {
+                      const g = hologram.research!.geoLocation!;
+                      void showGlobePlace({
+                        label: g.label,
+                        country: g.country,
+                        kind: g.kind,
+                        lat: g.lat,
+                        lon: g.lon,
+                        summary: hologram.research!.summary,
+                      });
+                    }
+                  : undefined
+              }
+              onViewSchematic={
+                hologram.research.localAsset?.closestSchematic
+                  ? () => {
+                      const fallback = hologram.research!.localAsset!.closestSchematic!;
+                      const spec = HOLOGRAM_SUBJECT_SPECS[fallback];
+                      pushHologram({
+                        subject: fallback,
+                        title: `${spec.title} (Generic Alternative)`,
+                        subtitle: `Not ${hologram.research!.objectName} · Reconstructed Schematic`,
+                        summary: `Generic conceptual reference shown as an alternative to ${hologram.research!.objectName}.`,
+                        globeTarget: null,
+                        highlightPart: null,
+                        assetMeta: null,
+                        updatedAt: Date.now(),
+                      });
+                    }
+                  : undefined
+              }
+            />
           </div>
-        )}
+        </div>
+      )}
 
-        {/* Live Google Search Grounded Research Dossier */}
-        {hologram.subject === 'research_card' && hologram.research && (
-          <ResearchCardOverlay
-            dossier={hologram.research}
-            onClose={() => pushHologram(CORE_STATE)}
-            onLoadLocalGlb={() => fileInputRef.current?.click()}
-            onViewDirectGlb={
-              hologram.research.directModelSource
-                ? () => {
-                    const direct = hologram.research!.directModelSource!;
-                    pushHologram({
-                      subject: 'custom_glb',
-                      title: hologram.research!.objectName,
-                      subtitle: `${direct.website} · ${direct.license}`,
-                      summary: hologram.research!.spokenDescription || hologram.research!.summary,
-                      globeTarget: null,
-                      highlightPart: null,
-                      exploded: false,
-                      autoRotate: true,
-                      renderStyle: 'hologram',
-                      assetMeta: {
-                        id: `direct-${hologram.research!.objectName.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`,
-                        objectName: direct.name,
-                        category: 'mechanical',
-                        source: `${direct.website} — ${direct.author}`,
-                        website: direct.website,
-                        author: direct.author,
-                        sourceUrl: direct.url,
-                        license: direct.license,
-                        verificationStatus: 'verified-glb',
-                        trustLabel: direct.trustLabel,
-                        limitationNote: direct.limitationNote,
-                        glbUrl: direct.downloadUrl,
-                      },
-                      research: hologram.research,
-                      updatedAt: Date.now(),
-                    });
-                  }
-                : undefined
-            }
-            onViewPlaceholder={() => {
-              pushHologram({
-                subject: 'wireframe_placeholder',
-                title: hologram.research!.objectName,
-                subtitle: 'Approximate · Wireframe Placeholder',
-                summary:
-                  hologram.research!.spokenDescription ||
-                  `No free downloadable GLB matched ${hologram.research!.objectName}.`,
-                globeTarget: null,
-                highlightPart: null,
-                autoRotate: true,
-                research: hologram.research,
-                updatedAt: Date.now(),
-              });
-            }}
-            onCompare={(other) => void handleCompareLookup(hologram.research!.objectName, other)}
-            onShowOnGlobe={
-              hologram.research.geoLocation
-                ? () => {
-                    const g = hologram.research!.geoLocation!;
-                    void showGlobePlace({
-                      label: g.label,
-                      country: g.country,
-                      kind: g.kind,
-                      lat: g.lat,
-                      lon: g.lon,
-                      summary: hologram.research!.summary,
-                    });
-                  }
-                : undefined
-            }
-            onViewSchematic={
-              hologram.research.localAsset?.closestSchematic
-                ? () => {
-                    const fallback = hologram.research!.localAsset!.closestSchematic!;
-                    const spec = HOLOGRAM_SUBJECT_SPECS[fallback];
-                    pushHologram({
-                      subject: fallback,
-                      title: `${spec.title} (Generic Alternative)`,
-                      subtitle: `Not ${hologram.research!.objectName} · Reconstructed Schematic`,
-                      summary: `Generic conceptual reference shown as an alternative to ${hologram.research!.objectName}.`,
-                      globeTarget: null,
-                      highlightPart: null,
-                      assetMeta: null,
-                      updatedAt: Date.now(),
-                    });
-                  }
-                : undefined
-            }
-          />
-        )}
+      {hologram.subject === 'comparison_card' && hologram.comparison && (
+        <div className="fixed inset-0 z-30 flex items-center justify-center p-4 pb-20 pointer-events-none">
+          <div className="pointer-events-auto">
+            <ComparisonCardOverlay
+              comparison={hologram.comparison}
+              onClose={() => pushHologram(CORE_STATE)}
+              onInspectOne={(dossier) =>
+                handleHologramCommand({
+                  name: 'research_real_world_object',
+                  args: { query: dossier.query, dossier },
+                })
+              }
+            />
+          </div>
+        </div>
+      )}
 
-        {/* Live Side-by-Side Grounded Comparison Card */}
-        {hologram.subject === 'comparison_card' && hologram.comparison && (
-          <ComparisonCardOverlay
-            comparison={hologram.comparison}
-            onClose={() => pushHologram(CORE_STATE)}
-            onInspectOne={(dossier) =>
-              handleHologramCommand({
-                name: 'research_real_world_object',
-                args: { query: dossier.query, dossier },
-              })
-            }
-          />
-        )}
-
-        {/* Honest Catalog Verification Card (Shown when exact verified GLB isn't loaded yet) */}
-        {hologram.subject === 'catalog_card' && hologram.assetMeta && (
-          <div className="relative z-20 w-[min(92vw,470px)] rounded-2xl border border-cyan-400/40 bg-[#040d1d]/95 p-5 sm:p-6 shadow-[0_0_60px_rgba(0,160,255,0.2)] space-y-4">
+      {hologram.subject === 'catalog_card' && hologram.assetMeta && (
+        <div className="fixed inset-0 z-30 flex items-center justify-center p-4 pb-20 pointer-events-none">
+          <div className="pointer-events-auto w-[min(90vw,440px)] border border-[#00CFFF]/38 bg-[#020B18]/94 p-5 space-y-3">
             <div className="flex items-start justify-between gap-3">
               <div>
-                <p className="inline-flex items-center gap-1.5 text-[10px] font-mono uppercase tracking-[0.18em] text-amber-300">
-                  <ShieldAlert className="w-3.5 h-3.5" />
-                  <span>Verified 3D GLB Not Loaded</span>
+                <p className="text-[10px] font-mono uppercase tracking-[0.2em] text-[#00CFFF]">
+                  Verified 3D GLB Not Loaded
                 </p>
                 <h2
-                  className="mt-1 text-xl sm:text-2xl font-semibold text-[#e6f7ff] leading-tight"
+                  className="mt-1 text-xl font-normal text-[#EAFBFF]"
                   style={{ fontFamily: 'var(--font-display)' }}
                 >
                   {hologram.assetMeta.objectName}
                 </h2>
-                <p className="mt-0.5 text-xs text-slate-400">
-                  {[
-                    hologram.assetMeta.manufacturer,
-                    hologram.assetMeta.generation,
-                    hologram.assetMeta.year,
-                    hologram.assetMeta.variant,
-                  ]
-                    .filter(Boolean)
-                    .join(' · ') || 'Specification Pending'}
-                </p>
               </div>
               <button
                 type="button"
                 onClick={() => pushHologram(CORE_STATE)}
-                aria-label="Return to core"
-                className="min-h-[34px] min-w-[34px] rounded-full inline-flex items-center justify-center text-slate-400 hover:text-white hover:bg-cyan-400/10 cursor-pointer"
+                aria-label="Close card"
+                className="p-0.5 text-[#A8E8FF]/70 hover:text-[#EAFBFF] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-xs text-[#A8E8FF]/88 leading-relaxed">
+              Sir, I don&rsquo;t currently have a verified 3D model of that exact variant.
+            </p>
+            <div className="pt-2 border-t border-[#00A6FF]/20 text-[11px] text-[#A8E8FF]/72 space-y-0.5">
+              <p>Source: {hologram.assetMeta.source}</p>
+              <p>License: {hologram.assetMeta.license}</p>
+            </div>
+            <div className="flex items-center gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="px-3 py-1.5 border border-[#00CFFF]/45 text-[10px] font-mono uppercase tracking-[0.14em] text-[#EAFBFF] hover:border-[#00CFFF] cursor-pointer inline-flex items-center gap-1.5"
+              >
+                <Upload className="w-3 h-3" />
+                <span>Load .GLB</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => pushHologram(CORE_STATE)}
+                className="px-3 py-1.5 border border-[#00A6FF]/28 text-[10px] font-mono uppercase tracking-[0.14em] text-[#A8E8FF] hover:text-[#EAFBFF] cursor-pointer"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* z-40: Corner controls stay completely hidden on the pure core screen; shown only when an overlay/hologram is open */}
+      {hasActiveSurface && (
+        <nav
+          aria-label="Primary controls"
+          className={`fixed top-3.5 right-4 sm:right-6 z-40 flex items-center gap-1.5 transition-opacity duration-500 ${
+            controlsAwake || showSettings || showCamera || Boolean(memorySnapshot)
+              ? 'opacity-95'
+              : 'opacity-25 hover:opacity-95 focus-within:opacity-95'
+          }`}
+        >
+          <button
+            type="button"
+            onClick={() => void listMemorySnapshot().then((snap) => setMemorySnapshot(snap))}
+            className="px-2.5 py-1 border border-[#00d4ff]/26 bg-[#010409]/80 text-[10px] font-mono uppercase tracking-[0.18em] text-[#b4e8ff] hover:border-[#00d4ff]/65 hover:text-white transition-colors cursor-pointer"
+          >
+            History
+          </button>
+          <button
+            type="button"
+            onClick={handleClearStage}
+            className="px-2.5 py-1 border border-[#00d4ff]/26 bg-[#010409]/80 text-[10px] font-mono uppercase tracking-[0.18em] text-[#b4e8ff] hover:border-[#00d4ff]/65 hover:text-white transition-colors cursor-pointer"
+          >
+            Clear
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setShowCamera((prev) => {
+                const next = !prev;
+                if (next) setTravelReport(null);
+                return next;
+              });
+            }}
+            aria-pressed={showCamera}
+            className={`px-2.5 py-1 border bg-[#010409]/80 text-[10px] font-mono uppercase tracking-[0.18em] transition-colors cursor-pointer ${
+              showCamera
+                ? 'border-[#00d4ff]/70 text-white'
+                : 'border-[#00d4ff]/26 text-[#b4e8ff] hover:border-[#00d4ff]/65 hover:text-white'
+            }`}
+          >
+            Camera
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowSettings((prev) => !prev)}
+            aria-label="Settings"
+            aria-expanded={showSettings}
+            className={`p-1.5 border bg-[#010409]/80 transition-colors cursor-pointer ${
+              showSettings
+                ? 'border-[#00d4ff]/70 text-white'
+                : 'border-[#00d4ff]/22 text-[#8ccae8] hover:border-[#00d4ff]/65 hover:text-white'
+            }`}
+          >
+            <Settings2 className="w-3.5 h-3.5" />
+          </button>
+        </nav>
+      )}
+
+      {/* z-30: Show ephemeral captions / prompt / nudges ONLY when a voice session or overlay is active */}
+      {(hasActiveSurface || sessionActive) && (
+        <div
+          className={`fixed bottom-10 left-1/2 -translate-x-1/2 z-30 flex flex-col items-center gap-2 ${
+            coreCompact ? 'w-[min(calc(100vw-156px),460px)]' : 'w-[min(86vw,420px)]'
+          }`}
+        >
+          {hasActiveSurface && activeNudge && !userSpeaking && (
+            <div
+              role="status"
+              aria-live="polite"
+              className="inline-flex items-center gap-2 max-w-full px-2.5 py-1 border border-[#00d4ff]/28 bg-[#010409]/88 text-[11px] text-[#a7ecff]"
+            >
+              <span className="truncate">{activeNudge.text}</span>
+              <button
+                type="button"
+                onClick={() => setActiveNudge(null)}
+                aria-label="Dismiss tip"
+                className="text-[#74b9d9] hover:text-white cursor-pointer shrink-0"
+              >
+                <X className="w-3 h-3" />
+              </button>
+            </div>
+          )}
+
+          {liveCaption && (
+            <p
+              aria-live="polite"
+              className={`text-center text-xs sm:text-sm leading-relaxed line-clamp-2 px-2 ${
+                captionSpeaker === 'user'
+                  ? 'text-[#7ce8ff]/90 italic'
+                  : 'text-[#eefbff]/92'
+              }`}
+            >
+              {liveCaption}
+            </p>
+          )}
+
+          {hasActiveSurface && (
+            <form onSubmit={handlePromptSubmit} className="w-full flex items-center gap-2">
+              <input
+                type="text"
+                value={promptInput}
+                onChange={(e) => setPromptInput(e.target.value)}
+                placeholder={sessionActive ? 'Type or speak…' : 'Ask Jarvis…'}
+                aria-label="Send a typed message or hologram request to Jarvis"
+                className={`w-full bg-[#010409]/75 border-b border-[#00d4ff]/28 focus:border-[#00d4ff]/70 px-1 py-1.5 text-xs text-[#e6f7ff] placeholder:text-[#4e7a94] focus:outline-none transition-opacity duration-500 ${
+                  controlsAwake || promptInput || sessionActive ? 'opacity-90' : 'opacity-28'
+                }`}
+              />
+              {sessionActive && (
+                <button
+                  type="button"
+                  onClick={toggleMute}
+                  aria-label={isMuted ? 'Unmute microphone' : 'Mute microphone'}
+                  className="p-1 text-[#8ccae8] hover:text-white cursor-pointer shrink-0"
+                >
+                  {isMuted ? (
+                    <MicOff className="w-3.5 h-3.5 text-[#e06c75]" />
+                  ) : (
+                    <Mic className="w-3.5 h-3.5 text-[#00d4ff]" />
+                  )}
+                </button>
+              )}
+            </form>
+          )}
+        </div>
+      )}
+
+      {/* z-40: Slim bottom status strip hidden on pure core screen; shown only when an overlay/hologram is open */}
+      {hasActiveSurface && (
+        <BottomStatusStrip
+          connectionLabel={connectionLabel}
+          startedAt={activeStartedAt}
+          weather={weather}
+          muted={soundPrefs.muted}
+        />
+      )}
+
+      {/* z-50: Settings Modal (Voice, Wake Word, Sound Design, Live Weather, Gestures, Diagnostics, Setup) */}
+      {showSettings && (
+        <div
+          role="dialog"
+          aria-label="Jarvis settings"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#010409]/88"
+        >
+          <div className="w-full max-w-md max-h-[85dvh] overflow-y-auto bg-[#020B18] border border-[#00CFFF]/38 p-5 space-y-4 shadow-[0_0_54px_rgba(0,166,255,0.14)]">
+            <div className="flex items-center justify-between border-b border-[#00A6FF]/22 pb-2.5">
+              <h2
+                className="text-lg font-normal text-[#EAFBFF] tracking-[0.14em] uppercase"
+                style={{ fontFamily: 'var(--font-display)' }}
+              >
+                Settings
+              </h2>
+              <button
+                type="button"
+                onClick={() => setShowSettings(false)}
+                aria-label="Close settings"
+                className="p-1 text-[#A8E8FF]/75 hover:text-[#EAFBFF] cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            <p className="text-sm text-slate-200 leading-relaxed">
-              Sir, I don&rsquo;t currently have a verified 3D model of that exact
-              variant. Rather than displaying an inaccurate substitute, here is its
-              verified catalog record.
-            </p>
-
-            {hologram.assetMeta.specs && hologram.assetMeta.specs.length > 0 && (
-              <ul className="space-y-1 text-xs text-slate-300 border-t border-cyan-400/20 pt-3">
-                {hologram.assetMeta.specs.map((line) => (
-                  <li key={line} className="flex items-start gap-2">
-                    <span className="mt-1.5 w-1.5 h-1.5 rounded-full bg-cyan-400 shrink-0" />
-                    <span>{line}</span>
-                  </li>
-                ))}
-              </ul>
-            )}
-
-            <div className="pt-3 border-t border-cyan-400/20 text-[11px] text-slate-400 space-y-1">
-              <p>
-                <span className="text-slate-200 font-medium">Source:</span>{' '}
-                {hologram.assetMeta.source}
-              </p>
-              <p>
-                <span className="text-slate-200 font-medium">License:</span>{' '}
-                {hologram.assetMeta.license}
-              </p>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2 pt-1">
-              <button
-                type="button"
-                onClick={() => fileInputRef.current?.click()}
-                className="min-h-[38px] px-4 rounded-full border border-cyan-400/55 bg-sky-500/22 hover:bg-sky-500/34 text-xs font-medium text-[#e6f7ff] inline-flex items-center gap-1.5 cursor-pointer transition-colors"
-              >
-                <Upload className="w-3.5 h-3.5" />
-                <span>Load Verified .GLB File</span>
-              </button>
-              {hologram.assetMeta.closestSchematic && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    const fallback = hologram.assetMeta!.closestSchematic!;
-                    const spec = HOLOGRAM_SUBJECT_SPECS[fallback];
-                    pushHologram({
-                      subject: fallback,
-                      title: `${spec.title} (Generic Alternative)`,
-                      subtitle: `Not ${hologram.assetMeta!.objectName} · Unbranded Schematic`,
-                      summary: `Generic conceptual reference shown as an alternative to ${hologram.assetMeta!.objectName}.`,
-                      globeTarget: null,
-                      highlightPart: null,
-                      assetMeta: null,
-                      updatedAt: Date.now(),
-                    });
-                  }}
-                  className="min-h-[38px] px-4 rounded-full border border-cyan-400/30 bg-[#06152c] hover:border-cyan-300/55 text-xs font-medium text-sky-200 cursor-pointer transition-colors"
-                >
-                  Generic Schematic Alternative
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => pushHologram(CORE_STATE)}
-                className="min-h-[38px] px-4 rounded-full border border-cyan-400/22 bg-[#041022] hover:border-cyan-300/45 text-xs text-slate-300 cursor-pointer transition-colors"
-              >
-                Return to Core
-              </button>
-            </div>
-          </div>
-        )}
-
-        {/* Subtle Floating Status Readout Below the 3D Neural Sphere */}
-        {!isHoloActive && (
-          <div className="pointer-events-none absolute bottom-16 sm:bottom-14 left-1/2 -translate-x-1/2 z-20 text-center w-[min(90vw,460px)]">
-            {liveCaption && (
-              <p
-                aria-live="polite"
-                className={`mb-2 text-sm sm:text-[15px] leading-relaxed line-clamp-2 max-w-xl mx-auto px-3 py-1 rounded-xl ${
-                  captionSpeaker === 'user'
-                    ? 'text-sky-200/92 italic'
-                    : 'text-slate-100/95'
-                }`}
-              >
-                {liveCaption}
-              </p>
-            )}
-            <p
-              className={`text-base sm:text-lg font-medium tracking-[0.14em] uppercase transition-colors duration-200 ${meta.textClass}`}
-              style={{ fontFamily: 'var(--font-display)' }}
-            >
-              {isConnecting ? 'Connecting' : meta.label}
-            </p>
-            <p className="mt-1 text-xs text-slate-400 leading-relaxed">
-              {statusCue}
-            </p>
-            <div className="mt-2.5 mx-auto w-36 sm:w-44 h-[2px] rounded-full bg-slate-800/80 overflow-hidden">
-              <div
-                className={`h-full transition-transform duration-75 origin-left ${
-                  displayState === 'interrupted'
-                    ? 'bg-amber-400'
-                    : displayState === 'reconnecting'
-                      ? 'bg-amber-300'
-                      : displayState === 'unavailable'
-                        ? 'bg-rose-400'
-                        : displayState === 'listening'
-                          ? 'bg-cyan-300'
-                          : displayState === 'thinking'
-                            ? 'bg-sky-500'
-                            : 'bg-[#1aa7ff]'
-                }`}
-                style={{
-                  transform: `scaleX(${Math.max(0.03, meterPercent / 100)})`,
-                }}
-              />
-            </div>
-          </div>
-        )}
-
-        {/* Ephemeral Live Caption while inspecting a 3D Hologram / Model */}
-        {isHoloActive && liveCaption && (
-          <div className="pointer-events-none absolute bottom-14 left-1/2 -translate-x-1/2 z-20 px-4 text-center w-[min(92vw,600px)]">
-            <p
-              aria-live="polite"
-              className={`text-sm sm:text-[15px] leading-relaxed line-clamp-2 max-w-xl mx-auto px-3 py-1 rounded-xl bg-[#020814]/86 ${
-                captionSpeaker === 'user'
-                  ? 'text-sky-200/92 italic'
-                  : 'text-slate-100/95'
-              }`}
-            >
-              {liveCaption}
-            </p>
-          </div>
-        )}
-
-        {/* Settings & Voice Guide Modal (No backdrop-blur over WebGL) */}
-        {showInfo && (
-          <div
-            role="dialog"
-            aria-label="Voice, wake word, and hologram settings"
-            className="absolute inset-0 z-50 flex items-center justify-center p-4 bg-black/82"
-          >
-            <div className="w-full max-w-md max-h-[86dvh] overflow-y-auto rounded-2xl bg-[#040d1d] border border-cyan-400/32 p-5 sm:p-6 space-y-4">
+            {/* Voice & Wake Word */}
+            <div className="space-y-2.5 text-xs">
               <div className="flex items-center justify-between gap-3">
-                <h2
-                  className="text-base font-semibold text-[#e6f7ff]"
-                  style={{ fontFamily: 'var(--font-display)' }}
-                >
-                  Voice, Wake Word &amp; Holograms
-                </h2>
-                <button
-                  type="button"
-                  onClick={() => setShowInfo(false)}
-                  aria-label="Close"
-                  className="min-h-[36px] min-w-[36px] rounded-full inline-flex items-center justify-center text-slate-400 hover:text-white hover:bg-cyan-400/10 cursor-pointer"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-
-              <div className="space-y-2.5 text-xs sm:text-sm text-slate-300 leading-relaxed">
-                <p>
-                  Say <strong className="text-cyan-300">&ldquo;Jarvis&rdquo;</strong>{' '}
-                  anywhere in a sentence — beginning, middle, or end — for example:{' '}
-                  <em className="text-[#e6f7ff]">
-                    &ldquo;Wake up, Daddy&rsquo;s home, Jarvis.&rdquo;
-                  </em>{' '}
-                  The full sentence is buffered and understood intact.
-                </p>
-                <p>
-                  Ask about any real-world vehicle, aircraft, historical weapon, engine,
-                  or location. Live Google Search grounding gathers verified specs and
-                  citations, Sketchfab&rsquo;s public API discovers downloadable licensed
-                  3D models, and verified <strong className="text-sky-200">.GLB/.GLTF</strong>{' '}
-                  files render in true photorealistic PBR materials inside the electric-blue HUD.
-                </p>
-                <p className="text-slate-400">
-                  <strong className="text-slate-200">Browser restriction:</strong>{' '}
-                  Browsers pause microphone capture when you switch tabs,
-                  minimize the window, or lock an iPhone screen.
-                  {!wakeWordSupported && (
-                    <span>
-                      {' '}Use Chrome, Edge, or Safari for wake-word standby, or tap
-                      the core directly.
-                    </span>
-                  )}
-                </p>
-              </div>
-
-              {/* Live Voice Health Diagnostics */}
-              <div className="pt-3 border-t border-cyan-400/20 space-y-2.5">
-                <div className="flex items-center justify-between">
-                  <span className="text-[11px] font-mono uppercase tracking-[0.16em] text-cyan-300">
-                    Voice Health Diagnostics
-                  </span>
-                  <span className="text-[10px] font-mono text-slate-400 tabular-nums">
-                    Reconnects: {health.reconnectCount}
-                  </span>
-                </div>
-                <div className="grid grid-cols-2 gap-1.5 text-[11px]">
-                  {[
-                    { label: 'Mic Permission', val: health.micPermission },
-                    { label: 'Mic Stream', val: health.micStream },
-                    { label: 'Wake Engine', val: health.wakeEngine },
-                    { label: 'Live Link', val: health.liveConnection },
-                    { label: 'Audio Output', val: health.audioOutput },
-                    { label: 'Network', val: health.network },
-                  ].map((item) => (
-                    <div
-                      key={item.label}
-                      className="flex items-center justify-between gap-2 rounded-lg bg-[#06152c] border border-cyan-400/16 px-2.5 py-1.5"
-                    >
-                      <span className="text-slate-400 truncate">{item.label}</span>
-                      <span
-                        className={`px-1.5 py-0.5 rounded border text-[10px] font-mono uppercase ${healthBadgeClass(
-                          item.val
-                        )}`}
-                      >
-                        {item.val}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-                {health.lastIssue && (
-                  <p className="text-[11px] text-amber-200/90 leading-snug">
-                    Last issue: {health.lastIssue}
-                  </p>
-                )}
-                {health.lastRecoveryAt && (
-                  <p className="text-[11px] text-emerald-300/85 tabular-nums">
-                    Last recovered: {new Date(health.lastRecoveryAt).toLocaleTimeString()}
-                  </p>
-                )}
-              </div>
-
-              <div className="pt-3 border-t border-cyan-400/20 flex items-center justify-between gap-3">
-                <label
-                  htmlFor="wake-sensitivity-select"
-                  className="text-xs font-medium text-slate-300"
-                >
-                  Wake Sensitivity
+                <label htmlFor="voice-select" className="text-[#A8E8FF]">
+                  Voice Profile
                 </label>
                 <select
-                  id="wake-sensitivity-select"
-                  value={wakeSensitivity}
-                  onChange={(e) => setWakeSensitivity(e.target.value as WakeSensitivity)}
-                  className="min-h-[38px] rounded-lg bg-[#06152c] border border-cyan-400/30 px-3 text-xs text-slate-100"
-                >
-                  <option value="low">Low (Fewer false triggers)</option>
-                  <option value="balanced">Balanced (Recommended)</option>
-                  <option value="high">High (Catch every mention)</option>
-                </select>
-              </div>
-
-              <div className="sm:hidden pt-3 border-t border-cyan-400/20 flex items-center justify-between gap-3">
-                <label
-                  htmlFor="mobile-voice-select"
-                  className="text-xs font-medium text-slate-300"
-                >
-                  British Voice
-                </label>
-                <select
-                  id="mobile-voice-select"
+                  id="voice-select"
                   value={selectedVoice}
                   onChange={(e) => changeVoice(e.target.value as JarvisVoice)}
-                  className="min-h-[38px] rounded-lg bg-[#06152c] border border-cyan-400/30 px-3 text-xs text-slate-100"
+                  className="bg-[#010409] border border-[#00A6FF]/35 px-2.5 py-1 text-xs text-[#EAFBFF]"
                 >
                   {VOICE_OPTIONS.map((v) => (
-                    <option key={v.id} value={v.id}>
+                    <option key={v.id} value={v.id} className="bg-[#010409] text-[#EAFBFF]">
                       {v.label}
                     </option>
                   ))}
                 </select>
               </div>
-            </div>
-          </div>
-        )}
-      </main>
 
-      {/* Collapsible Bottom Hologram Dock (Zero Center Occlusion) */}
-      <div className="relative z-30 shrink-0 flex flex-col items-center px-3">
-        <button
-          type="button"
-          onClick={() => setDockOpen((prev) => !prev)}
-          aria-expanded={dockOpen}
-          className="mb-1.5 px-3 py-1 rounded-full border border-cyan-400/28 bg-[#040d1d]/92 text-[11px] font-medium text-sky-200 inline-flex items-center gap-1.5 hover:border-cyan-300/60 transition-colors cursor-pointer"
-        >
-          {dockOpen ? (
-            <>
-              <ChevronDown className="w-3.5 h-3.5" />
-              <span>Hide Holograms</span>
-            </>
-          ) : (
-            <>
-              <ChevronUp className="w-3.5 h-3.5" />
-              <span>Holograms</span>
-            </>
-          )}
-        </button>
+              <div className="flex items-center justify-between gap-3">
+                <span className="text-[#A8E8FF]">Wake Word (&ldquo;Jarvis&rdquo;)</span>
+                <button
+                  type="button"
+                  onClick={() => void toggleWakeWord()}
+                  disabled={!wakeWordSupported && !wakeWordEnabled}
+                  aria-pressed={wakeWordEnabled}
+                  className={`px-2.5 py-1 border text-[10px] font-mono uppercase tracking-[0.14em] inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-40 ${
+                    wakeWordEnabled
+                      ? 'border-[#00CFFF] text-[#EAFBFF]'
+                      : 'border-[#00A6FF]/30 text-[#A8E8FF]/80'
+                  }`}
+                >
+                  <Radio className="w-3 h-3" />
+                  <span>{wakeWordEnabled ? 'On' : 'Off'}</span>
+                </button>
+              </div>
 
-        {dockOpen && (
-          <div className="mb-2 w-full max-w-[min(940px,95vw)] rounded-2xl border border-cyan-400/28 bg-[#030b1a]/95 px-3 py-2.5 space-y-2">
-            <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
-              {QUICK_HOLOGRAMS.map((item) => {
-                const Icon = item.icon;
-                const active = hologram.subject === item.subject;
-                const isSchematic = SCHEMATIC_SUBJECTS.has(item.subject);
-                return (
-                  <button
-                    key={item.subject}
-                    type="button"
-                    onClick={() => {
-                      if (item.subject === 'core') {
-                        pushHologram(CORE_STATE);
-                      } else if (item.subject === 'earth') {
-                        void showGlobePlace({ label: 'Planet Earth', kind: 'planet' });
-                      } else {
-                        const spec = HOLOGRAM_SUBJECT_SPECS[item.subject];
-                        pushHologram({
-                          subject: item.subject,
-                          title: spec.title,
-                          subtitle: isSchematic
-                            ? `Conceptual Schematic · ${spec.subtitle}`
-                            : spec.subtitle,
-                          globeTarget: null,
-                          highlightPart: null,
-                          assetMeta: null,
-                          updatedAt: Date.now(),
-                        });
-                      }
-                    }}
-                    className={`min-h-[34px] px-3 rounded-full border text-xs font-medium inline-flex items-center gap-1.5 shrink-0 transition-colors cursor-pointer ${
-                      active
-                        ? 'border-cyan-300/65 bg-sky-500/28 text-[#e6f7ff]'
-                        : 'border-cyan-400/20 bg-[#06152c] text-slate-300 hover:border-cyan-300/45 hover:text-slate-100'
-                    }`}
-                  >
-                    <Icon className="w-3.5 h-3.5" />
-                    <span>{item.label}</span>
-                    {isSchematic && (
-                      <span className="text-[9px] font-mono uppercase text-cyan-300/75">
-                        Sch
-                      </span>
-                    )}
-                  </button>
-                );
-              })}
+              <div className="flex items-center justify-between gap-3">
+                <label htmlFor="wake-sens" className="text-[#A8E8FF]">
+                  Wake Sensitivity
+                </label>
+                <select
+                  id="wake-sens"
+                  value={wakeSensitivity}
+                  onChange={(e) => setWakeSensitivity(e.target.value as WakeSensitivity)}
+                  className="bg-[#010409] border border-[#00A6FF]/35 px-2.5 py-1 text-xs text-[#EAFBFF]"
+                >
+                  <option value="low">Low</option>
+                  <option value="balanced">Balanced</option>
+                  <option value="high">High</option>
+                </select>
+              </div>
             </div>
 
-            {/* Live Real-World Research & 3D Discovery Search */}
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                void handleRegistryLookup(registryQuery);
-              }}
-              className="flex flex-wrap items-center gap-1.5 pt-1.5 border-t border-cyan-400/16"
-            >
-              <div className="relative flex-1 min-w-[180px]">
-                <Search className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-400" />
+            {/* Section 9 — Sound Design Controls */}
+            <div className="pt-3 border-t border-[#00A6FF]/20 space-y-2.5 text-xs">
+              <p className="text-[10px] font-mono uppercase tracking-[0.18em] text-[#00CFFF]">
+                Sound Design
+              </p>
+              <div className="flex items-center justify-between gap-3">
+                <span className="text-[#A8E8FF]">Master Sound</span>
+                <button
+                  type="button"
+                  onClick={() => soundEngine.setMuted(!soundPrefs.muted)}
+                  className={`px-2.5 py-1 border text-[10px] font-mono uppercase tracking-[0.14em] inline-flex items-center gap-1.5 cursor-pointer ${
+                    soundPrefs.muted
+                      ? 'border-[#e06c75]/55 text-[#f09ca3]'
+                      : 'border-[#00CFFF]/45 text-[#EAFBFF]'
+                  }`}
+                >
+                  {soundPrefs.muted ? (
+                    <>
+                      <VolumeX className="w-3 h-3" />
+                      <span>Muted</span>
+                    </>
+                  ) : (
+                    <>
+                      <Volume2 className="w-3 h-3" />
+                      <span>Active</span>
+                    </>
+                  )}
+                </button>
+              </div>
+
+              <div className="flex items-center justify-between gap-3">
+                <label htmlFor="sound-volume" className="text-[#A8E8FF]">
+                  Volume ({Math.round(soundPrefs.volume * 100)}%)
+                </label>
                 <input
-                  type="text"
-                  value={registryQuery}
-                  onChange={(e) => setRegistryQuery(e.target.value)}
-                  placeholder="Research any object (Fortuner, Seltos, Boeing 787, Katana...)"
-                  aria-label="Research real-world object and 3D model registry"
-                  className="w-full min-h-[32px] pl-8 pr-2.5 rounded-lg bg-[#06152c] border border-cyan-400/24 text-xs text-slate-100 placeholder:text-slate-500 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-cyan-300/70"
+                  id="sound-volume"
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.05}
+                  value={soundPrefs.volume}
+                  onChange={(e) => soundEngine.setVolume(Number(e.target.value))}
+                  className="w-32 accent-[#00CFFF]"
                 />
               </div>
-              <button
-                type="submit"
-                disabled={registryBusy || !registryQuery.trim()}
-                className="min-h-[32px] px-3 rounded-lg border border-cyan-400/45 bg-sky-500/22 hover:bg-sky-500/34 disabled:opacity-45 text-[11px] font-medium text-[#e6f7ff] cursor-pointer"
+
+              <div className="flex items-center justify-between gap-3">
+                <span className="text-[#A8E8FF]">Idle Ambient Hum</span>
+                <button
+                  type="button"
+                  onClick={() => soundEngine.setIdleHumEnabled(!soundPrefs.idleHumEnabled)}
+                  aria-pressed={soundPrefs.idleHumEnabled}
+                  className={`px-2.5 py-1 border text-[10px] font-mono uppercase tracking-[0.14em] cursor-pointer ${
+                    soundPrefs.idleHumEnabled
+                      ? 'border-[#00CFFF] text-[#EAFBFF]'
+                      : 'border-[#00A6FF]/30 text-[#A8E8FF]/78'
+                  }`}
+                >
+                  {soundPrefs.idleHumEnabled ? 'On' : 'Off'}
+                </button>
+              </div>
+            </div>
+
+            {/* Section 10 — Local Time, Time Zone & Open-Meteo Live Weather (Auto + Manual City) */}
+            <div className="pt-3 border-t border-[#00A6FF]/20 space-y-2.5 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-[10px] font-mono uppercase tracking-[0.18em] text-[#00CFFF]">
+                  Time &amp; Live Weather
+                </p>
+                <span
+                  className={`px-1.5 py-0.5 border text-[9px] font-mono uppercase ${healthBadgeClass(
+                    weather.status === 'ready' ? 'active' : 'off'
+                  )}`}
+                >
+                  {weather.status === 'ready' ? 'Active' : 'Off'}
+                </span>
+              </div>
+              <p className="text-[11px] text-[#A8E8FF]/82">
+                {localClock.dateText}, {localClock.timeText} ({localClock.timeZone})
+              </p>
+              <div className="grid grid-cols-2 gap-1.5 text-[10px]">
+                <div className="flex items-center justify-between gap-2 border border-[#00A6FF]/20 px-2 py-1 bg-[#010409]/60">
+                  <span className="text-[#A8E8FF]/72">Permission</span>
+                  <span
+                    className={`px-1 border text-[9px] font-mono uppercase ${healthBadgeClass(
+                      weather.permissionState ?? 'unknown'
+                    )}`}
+                  >
+                    {weather.permissionState ?? 'unknown'}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2 border border-[#00A6FF]/20 px-2 py-1 bg-[#010409]/60">
+                  <span className="text-[#A8E8FF]/72">Init</span>
+                  <span
+                    className={`px-1 border text-[9px] font-mono uppercase ${healthBadgeClass(
+                      weather.initStage ?? 'idle'
+                    )}`}
+                  >
+                    {weather.initStage === 'requesting-location'
+                      ? 'locating'
+                      : weather.initStage === 'geocoding'
+                        ? 'search'
+                        : weather.initStage === 'fetching-weather'
+                          ? 'weather'
+                          : weather.initStage ?? 'idle'}
+                  </span>
+                </div>
+              </div>
+
+              {weather.status === 'ready' && typeof weather.temperatureC === 'number' && (
+                <div className="border border-[#00CFFF]/28 bg-[#010409]/70 px-3 py-2 space-y-1 text-[11px]">
+                  <div className="flex items-baseline justify-between gap-2">
+                    <span className="text-[#EAFBFF] font-medium truncate">
+                      {weather.locationLabel || 'Current Location'}
+                    </span>
+                    <span className="font-mono text-[#00CFFF] tabular-nums shrink-0">
+                      {weather.temperatureC}°C
+                    </span>
+                  </div>
+                  <p className="text-[10px] text-[#A8E8FF]/80 capitalize">
+                    {weather.condition || 'Live conditions'}
+                    {typeof weather.apparentC === 'number' ? ` · feels ${weather.apparentC}°C` : ''}
+                    {typeof weather.humidityPct === 'number' ? ` · humidity ${weather.humidityPct}%` : ''}
+                    {typeof weather.windKmh === 'number' ? ` · wind ${weather.windKmh} km/h` : ''}
+                    {typeof weather.precipitationMm === 'number' && weather.precipitationMm > 0
+                      ? ` · ${weather.precipitationMm} mm`
+                      : ''}
+                  </p>
+                </div>
+              )}
+
+              <div className="flex items-center justify-between gap-3">
+                <span className="text-[11px] text-[#A8E8FF]/80">
+                  {weatherBusy
+                    ? weather.initStage === 'geocoding'
+                      ? 'Finding city coordinates…'
+                      : weather.initStage === 'fetching-weather'
+                        ? 'Fetching Open-Meteo weather…'
+                        : 'Waiting for location permission…'
+                    : 'Use device GPS location'}
+                </span>
+                <button
+                  type="button"
+                  disabled={weatherBusy}
+                  onClick={() => void handleRefreshWeather()}
+                  className="px-2.5 py-1 border border-[#00CFFF]/45 text-[10px] font-mono uppercase tracking-[0.14em] text-[#EAFBFF] hover:border-[#00CFFF] cursor-pointer shrink-0 disabled:opacity-45"
+                >
+                  {weatherBusy
+                    ? weather.initStage === 'fetching-weather'
+                      ? 'Weather…'
+                      : weather.initStage === 'geocoding'
+                        ? 'Search…'
+                        : 'Locating…'
+                    : weather.status === 'ready' && weather.source === 'geolocation'
+                      ? 'Refresh'
+                      : 'Use GPS'}
+                </button>
+              </div>
+
+              {/* Manual city / location search fallback (real Open-Meteo Geocoding API) */}
+              <form
+                onSubmit={(e) => void handleManualWeatherSearch(e)}
+                className="flex items-center gap-2 pt-0.5"
               >
-                {registryBusy ? 'Researching...' : 'Research'}
-              </button>
-              <div className="hidden sm:flex items-center gap-1">
-                {['James Webb', 'Curiosity', 'Ferrari', 'Fortuner', 'Apollo'].map((preset) => (
+                <input
+                  type="text"
+                  value={manualLocationInput}
+                  onChange={(e) => setManualLocationInput(e.target.value)}
+                  placeholder="Or enter city (e.g. Mumbai, London)…"
+                  aria-label="Manual weather city or location"
+                  className="flex-1 min-w-0 bg-[#010409] border border-[#00A6FF]/32 focus:border-[#00CFFF] px-2.5 py-1 text-[11px] text-[#EAFBFF] placeholder:text-[#A8E8FF]/45 focus:outline-none"
+                />
+                <button
+                  type="submit"
+                  disabled={weatherBusy || !manualLocationInput.trim()}
+                  className="px-2.5 py-1 border border-[#00A6FF]/42 text-[10px] font-mono uppercase tracking-[0.14em] text-[#A8E8FF] hover:border-[#00CFFF] hover:text-[#EAFBFF] cursor-pointer shrink-0 disabled:opacity-40"
+                >
+                  Lookup
+                </button>
+              </form>
+
+              {weather.status === 'unavailable' && weather.reason && (
+                <div
+                  role="alert"
+                  className="border border-[#e06c75]/50 bg-[#1a090b]/85 px-2.5 py-2 text-[10px] leading-snug text-[#f5d5d8]"
+                >
+                  {weather.reason}
+                </div>
+              )}
+            </div>
+
+            {/* MediaPipe Gesture Recognizer & Proactive Mode */}
+            <div className="pt-3 border-t border-[#00A6FF]/20 space-y-2.5 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-[10px] font-mono uppercase tracking-[0.18em] text-[#00CFFF]">
+                  Gestures &amp; Nudges
+                </p>
+                <span
+                  className={`px-1.5 py-0.5 border text-[9px] font-mono uppercase ${healthBadgeClass(
+                    gestureEnabled && gestureSnapshot.status === 'tracking' ? 'active' : 'off'
+                  )}`}
+                >
+                  {gestureEnabled && gestureSnapshot.status === 'tracking' ? 'Active' : 'Off'}
+                </span>
+              </div>
+              <div className="flex items-start justify-between gap-3">
+                <div className="space-y-0.5">
+                  <p className="text-[#EAFBFF]">Hand Gestures (Press G)</p>
+                  <p className="text-[10px] text-[#A8E8FF]/70 leading-snug">
+                    On-device MediaPipe Gesture Recognizer. Camera turns on only when enabled; frames never leave this device.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={gestureSnapshot.status === 'loading'}
+                  onClick={() => void toggleGestureControl()}
+                  aria-pressed={gestureEnabled && gestureSnapshot.status === 'tracking'}
+                  className={`px-2.5 py-1 border text-[10px] font-mono uppercase tracking-[0.14em] shrink-0 cursor-pointer disabled:opacity-50 ${
+                    gestureEnabled && gestureSnapshot.status === 'tracking'
+                      ? 'border-[#00CFFF] text-[#EAFBFF]'
+                      : 'border-[#00A6FF]/35 text-[#A8E8FF]'
+                  }`}
+                >
+                  {gestureSnapshot.status === 'loading'
+                    ? gestureSnapshot.initStage === 'loading-model'
+                      ? 'Model…'
+                      : 'Camera…'
+                    : gestureEnabled && gestureSnapshot.status === 'tracking'
+                      ? 'On'
+                      : gestureSnapshot.status === 'error'
+                        ? 'Retry'
+                        : 'Off'}
+                </button>
+              </div>
+              <div className="grid grid-cols-2 gap-1.5 text-[10px]">
+                <div className="flex items-center justify-between gap-2 border border-[#00A6FF]/20 px-2 py-1 bg-[#010409]/60">
+                  <span className="text-[#A8E8FF]/72">Permission</span>
+                  <span
+                    className={`px-1 border text-[9px] font-mono uppercase ${healthBadgeClass(
+                      gestureSnapshot.permissionState
+                    )}`}
+                  >
+                    {gestureSnapshot.permissionState}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between gap-2 border border-[#00A6FF]/20 px-2 py-1 bg-[#010409]/60">
+                  <span className="text-[#A8E8FF]/72">Init</span>
+                  <span
+                    className={`px-1 border text-[9px] font-mono uppercase ${healthBadgeClass(
+                      gestureSnapshot.initStage
+                    )}`}
+                  >
+                    {gestureSnapshot.initStage === 'requesting-camera'
+                      ? 'camera'
+                      : gestureSnapshot.initStage === 'loading-model'
+                        ? 'model'
+                        : gestureSnapshot.initStage}
+                  </span>
+                </div>
+              </div>
+              {gestureSnapshot.status === 'error' && gestureSnapshot.error && (
+                <div
+                  role="alert"
+                  className="border border-[#e06c75]/50 bg-[#1a090b]/85 px-2.5 py-2 text-[10px] leading-snug text-[#f5d5d8] space-y-1.5"
+                >
+                  <p>
+                    <span className="font-mono uppercase text-[9px] text-[#f09ca3] mr-1.5">
+                      {gestureSnapshot.errorCode === 'model-load' ? 'Model Error' : 'Camera Error'}
+                    </span>
+                    {gestureSnapshot.error}
+                  </p>
                   <button
-                    key={preset}
                     type="button"
                     onClick={() => {
-                      setRegistryQuery(preset);
-                      void handleRegistryLookup(preset);
+                      if (gestureControllerRef.current) {
+                        gestureControllerRef.current.clearError();
+                      } else {
+                        setGestureSnapshot((curr) => ({
+                          ...curr,
+                          status: 'off',
+                          initStage: 'idle',
+                          error: undefined,
+                          errorCode: undefined,
+                        }));
+                      }
                     }}
-                    className="min-h-[28px] px-2 rounded-full border border-cyan-400/20 bg-[#051226] text-[10px] text-slate-300 hover:border-cyan-300/50 hover:text-[#e6f7ff] cursor-pointer"
+                    className="text-[9px] font-mono uppercase tracking-[0.14em] text-[#A8E8FF] hover:text-white cursor-pointer"
                   >
-                    {preset}
+                    Dismiss
                   </button>
+                </div>
+              )}
+              <div className="flex items-center justify-between gap-3">
+                <span className="text-[#EAFBFF]">Show Camera Preview</span>
+                <button
+                  type="button"
+                  onClick={() => setShowGesturePreview((prev) => !prev)}
+                  aria-pressed={showGesturePreview}
+                  className={`px-2.5 py-1 border text-[10px] font-mono uppercase tracking-[0.14em] cursor-pointer ${
+                    showGesturePreview
+                      ? 'border-[#00CFFF] text-[#EAFBFF]'
+                      : 'border-[#00A6FF]/35 text-[#A8E8FF]'
+                  }`}
+                >
+                  {showGesturePreview ? 'Shown' : 'Hidden'}
+                </button>
+              </div>
+              {showGesturePreview && gestureEnabled && (
+                <video
+                  ref={gesturePreviewRef}
+                  autoPlay
+                  playsInline
+                  muted
+                  className="w-full aspect-[4/3] object-cover -scale-x-100 border border-[#00CFFF]/35 bg-[#010409]"
+                />
+              )}
+              <p className="text-[10px] text-[#A8E8FF]/68 leading-snug">
+                Open Palm: activate menus · Closed Fist: pause · Hand L/R: rotate core · Forward/Back: zoom · Thumb Up / Pinch: confirm
+              </p>
+              <div className="flex items-center justify-between gap-3 pt-1">
+                <span className="text-[#A8E8FF]">Proactive Nudges</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = !quietMode;
+                    setQuietMode(next);
+                    saveQuietMode(next);
+                    if (next) setActiveNudge(null);
+                  }}
+                  aria-pressed={!quietMode}
+                  className={`px-2.5 py-1 border text-[10px] font-mono uppercase tracking-[0.14em] cursor-pointer ${
+                    !quietMode
+                      ? 'border-[#00CFFF] text-[#EAFBFF]'
+                      : 'border-[#00A6FF]/30 text-[#A8E8FF]/78'
+                  }`}
+                >
+                  {quietMode ? 'Quiet Mode' : 'Normal Mode'}
+                </button>
+              </div>
+            </div>
+
+            {/* Real Health Diagnostics */}
+            <div className="pt-3 border-t border-[#00A6FF]/20 space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-[10px] font-mono uppercase tracking-[0.18em] text-[#00CFFF]">
+                  Voice Health
+                </span>
+                <span className="text-[10px] font-mono text-[#A8E8FF]/62 tabular-nums">
+                  Reconnects: {health.reconnectCount}
+                </span>
+              </div>
+              <div className="grid grid-cols-2 gap-1.5 text-[10px]">
+                {[
+                  { label: 'Mic Permission', val: health.micPermission },
+                  { label: 'Mic Stream', val: health.micStream },
+                  { label: 'Wake Engine', val: health.wakeEngine },
+                  { label: 'Live Link', val: health.liveConnection },
+                  { label: 'Audio Output', val: health.audioOutput },
+                  { label: 'Network', val: health.network },
+                ].map((item) => (
+                  <div
+                    key={item.label}
+                    className="flex items-center justify-between gap-2 border border-[#00A6FF]/20 bg-[#010409]/60 px-2 py-1"
+                  >
+                    <span className="text-[#A8E8FF]/75 truncate">{item.label}</span>
+                    <span
+                      className={`px-1 border text-[9px] font-mono uppercase ${healthBadgeClass(
+                        item.val
+                      )}`}
+                    >
+                      {item.val}
+                    </span>
+                  </div>
                 ))}
               </div>
+            </div>
+
+            {/* Footer actions */}
+            <div className="pt-3 border-t border-[#00A6FF]/20 flex flex-wrap items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowSettings(false);
+                  setShowNeedsSetup(true);
+                }}
+                className="px-2.5 py-1 border border-[#00A6FF]/38 text-[10px] font-mono uppercase tracking-[0.14em] text-[#A8E8FF] hover:border-[#00CFFF] inline-flex items-center gap-1 cursor-pointer"
+              >
+                <AlertTriangle className="w-3 h-3" />
+                <span>Setup Status</span>
+              </button>
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
-                className="min-h-[32px] px-3 rounded-lg border border-cyan-400/45 bg-[#061a36] hover:border-cyan-300/65 text-[11px] font-medium text-sky-200 inline-flex items-center gap-1.5 cursor-pointer"
+                className="px-2.5 py-1 border border-[#00CFFF]/40 text-[10px] font-mono uppercase tracking-[0.14em] text-[#EAFBFF] hover:border-[#00CFFF] inline-flex items-center gap-1 cursor-pointer"
               >
-                <Upload className="w-3.5 h-3.5" />
+                <Upload className="w-3 h-3" />
                 <span>Load .GLB</span>
               </button>
-              {registryFeedback && (
-                <span className="w-full text-[11px] text-sky-200/85">
-                  {registryFeedback}
-                </span>
-              )}
-            </form>
-
-            {isHoloActive &&
-              hologram.subject !== 'catalog_card' &&
-              hologram.subject !== 'research_card' &&
-              hologram.subject !== 'comparison_card' && (
-              <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-cyan-400/18">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => triggerCameraAction('rotate_left')}
-                    className="min-h-[32px] px-2.5 rounded-lg border border-cyan-400/24 bg-[#06152c] text-slate-200 hover:border-cyan-300/50 inline-flex items-center gap-1 text-xs cursor-pointer"
-                    aria-label="Rotate left"
-                  >
-                    <RotateCcw className="w-3.5 h-3.5" />
-                    <span>Rotate</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setHologram((prev) => ({
-                        ...prev,
-                        autoRotate: !(prev.autoRotate ?? true),
-                      }));
-                      triggerCameraAction('auto_rotate_toggle');
-                    }}
-                    className={`min-h-[32px] px-2.5 rounded-lg border text-xs cursor-pointer ${
-                      hologram.autoRotate === false
-                        ? 'border-cyan-400/24 bg-[#06152c] text-slate-300'
-                        : 'border-cyan-300/60 bg-sky-500/24 text-[#e6f7ff]'
-                    }`}
-                  >
-                    Auto-Rotate
-                  </button>
-                  {hologram.subject === 'custom_glb' && (glbStatus?.partCount ?? 0) > 1 && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setHologram((prev) => ({
-                          ...prev,
-                          exploded: !prev.exploded,
-                          updatedAt: Date.now(),
-                        }))
-                      }
-                      className={`min-h-[32px] px-2.5 rounded-lg border text-xs cursor-pointer ${
-                        hologram.exploded
-                          ? 'border-cyan-300/70 bg-cyan-500/30 text-[#e6f7ff]'
-                          : 'border-cyan-400/24 bg-[#06152c] text-slate-200 hover:border-cyan-300/50'
-                      }`}
-                    >
-                      {hologram.exploded ? 'Reassemble' : 'Explode View'}
-                    </button>
-                  )}
-                  {hologram.subject === 'custom_glb' && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setHologram((prev) => ({
-                          ...prev,
-                          renderStyle: prev.renderStyle === 'pbr' ? 'hologram' : 'pbr',
-                        }))
-                      }
-                      className="min-h-[32px] px-2.5 rounded-lg border border-cyan-400/24 bg-[#06152c] text-sky-200 hover:border-cyan-300/50 text-xs cursor-pointer"
-                    >
-                      {hologram.renderStyle === 'pbr' ? 'Holo Shader' : 'Solid PBR'}
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => triggerCameraAction('zoom_in')}
-                    className="min-h-[32px] px-2 rounded-lg border border-cyan-400/24 bg-[#06152c] text-slate-200 hover:border-cyan-300/50 inline-flex items-center text-xs cursor-pointer"
-                    aria-label="Zoom in"
-                  >
-                    <ZoomIn className="w-3.5 h-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => triggerCameraAction('zoom_out')}
-                    className="min-h-[32px] px-2 rounded-lg border border-cyan-400/24 bg-[#06152c] text-slate-200 hover:border-cyan-300/50 inline-flex items-center text-xs cursor-pointer"
-                    aria-label="Zoom out"
-                  >
-                    <ZoomOut className="w-3.5 h-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => pushHologram(CORE_STATE)}
-                    className="min-h-[32px] px-2.5 rounded-lg border border-rose-400/30 bg-rose-500/12 text-rose-200 hover:bg-rose-500/20 text-xs cursor-pointer"
-                  >
-                    Clear Stage
-                  </button>
-                </div>
-
-                {hologram.subject === 'earth' ? (
-                  <div className="flex items-center gap-1.5 overflow-x-auto">
-                    {['London', 'India', 'New York', 'Tokyo', 'Australia', 'Eiffel Tower'].map(
-                      (place) => (
-                        <button
-                          key={place}
-                          type="button"
-                          onClick={() => {
-                            const loc = resolveKnownLocation(place);
-                            if (loc) {
-                              void showGlobePlace(loc);
-                            }
-                          }}
-                          className="min-h-[30px] px-2.5 rounded-full border border-cyan-400/22 bg-[#06152c] text-[11px] text-sky-200 hover:border-cyan-300/60 cursor-pointer shrink-0"
-                        >
-                          {place}
-                        </button>
-                      )
-                    )}
-                  </div>
-                ) : (
-                  <div className="flex items-center gap-1.5 overflow-x-auto">
-                    {activeParts.map((part) => {
-                      const highlighted = hologram.highlightPart === part.key;
-                      return (
-                        <button
-                          key={part.key}
-                          type="button"
-                          onClick={() =>
-                            setHologram((prev) => ({
-                              ...prev,
-                              highlightPart: highlighted ? null : part.key,
-                              updatedAt: Date.now(),
-                            }))
-                          }
-                          className={`min-h-[30px] px-2.5 rounded-full border text-[11px] cursor-pointer shrink-0 ${
-                            highlighted
-                              ? 'border-cyan-300/70 bg-sky-500/32 text-[#e6f7ff]'
-                              : 'border-cyan-400/22 bg-[#06152c] text-slate-300 hover:border-cyan-300/50'
-                          }`}
-                        >
-                          {part.label.split(' ')[0]}
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-            )}
+            </div>
           </div>
-        )}
-      </div>
+        </div>
+      )}
 
-      {/* Minimal Bottom Session Controls */}
-      <footer className="relative z-30 shrink-0 pb-safe px-6 flex items-center justify-center gap-3">
-        {!sessionActive ? (
-          <button
-            type="button"
-            disabled={isConnecting}
-            onClick={() => void startLiveSession()}
-            className="min-h-[48px] px-7 rounded-full bg-gradient-to-r from-[#0b6bd6] via-[#00c4ff] to-[#1aa7ff] hover:brightness-110 disabled:opacity-45 text-[#020814] font-semibold text-sm inline-flex items-center gap-2.5 transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-200 shadow-[0_0_32px_rgba(0,196,255,0.38)] cursor-pointer disabled:cursor-wait"
-          >
-            <Mic className="w-4 h-4" />
-            <span>{isConnecting ? 'Connecting...' : 'Start Conversation'}</span>
-          </button>
-        ) : (
-          <>
-            <button
-              type="button"
-              onClick={toggleMute}
-              aria-pressed={isMuted}
-              aria-label={isMuted ? 'Unmute microphone' : 'Mute microphone'}
-              className={`min-h-[48px] px-5 rounded-full border text-sm font-medium inline-flex items-center gap-2 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-300/80 cursor-pointer ${
-                isMuted
-                  ? 'border-amber-400/45 bg-amber-500/14 text-amber-200 hover:bg-amber-500/22'
-                  : 'border-cyan-400/32 bg-[#040d1d]/92 text-slate-200 hover:border-cyan-300/60'
-              }`}
-            >
-              {isMuted ? (
-                <>
-                  <MicOff className="w-4 h-4" />
-                  <span>Muted</span>
-                </>
-              ) : (
-                <>
-                  <Mic className="w-4 h-4 text-cyan-300" />
-                  <span>Mic On</span>
-                </>
-              )}
-            </button>
+      {/* z-50: Needs Setup Card */}
+      {showNeedsSetup && (
+        <NeedsSetupCard
+          capabilities={capabilities}
+          checking={capabilitiesBusy}
+          onRefresh={() => void refreshCapabilities()}
+          onClose={() => setShowNeedsSetup(false)}
+        />
+      )}
 
-            {visualState === 'speaking' && (
-              <button
-                type="button"
-                onClick={manualInterrupt}
-                className="min-h-[48px] px-5 rounded-full border border-amber-400/40 bg-amber-500/14 hover:bg-amber-500/22 text-amber-200 text-sm font-medium inline-flex items-center gap-2 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-300 cursor-pointer"
-              >
-                <Square className="w-3.5 h-3.5 fill-current" />
-                <span>Interrupt</span>
-              </button>
-            )}
+      {/* z-50: Persistent Memory Viewer (ask-only / History button) */}
+      {memorySnapshot && (
+        <MemoryViewerCard
+          snapshot={memorySnapshot}
+          onClose={() => setMemorySnapshot(null)}
+          onRequestForget={handleRequestForgetFromViewer}
+          onRequestClearAll={() => setPendingMemoryAction({ type: 'clear-all' })}
+        />
+      )}
 
-            <button
-              type="button"
-              onClick={() => endLiveSession({ playSound: true })}
-              aria-label="End live voice session"
-              className="min-h-[48px] px-5 rounded-full border border-rose-400/32 bg-rose-500/12 hover:bg-rose-500/20 text-rose-200 text-sm font-medium inline-flex items-center gap-2 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-300 cursor-pointer"
-            >
-              <PhoneOff className="w-4 h-4" />
-              <span>End</span>
-            </button>
-          </>
-        )}
-      </footer>
+      {/* z-50: Confirmation-first Forget / Clear Memory Dialog */}
+      {pendingMemoryAction && (
+        <MemoryConfirmDialog
+          action={pendingMemoryAction}
+          busy={memoryBusy}
+          onConfirm={() => void executePendingMemoryAction()}
+          onCancel={() => {
+            setPendingMemoryAction(null);
+            flashNoticeCard('Memory', 'Cancelled — nothing was deleted.');
+          }}
+        />
+      )}
     </div>
   );
 }

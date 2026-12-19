@@ -1,6 +1,6 @@
 {
   "name": "JARVIS AI Assistant",
   "description": "A futuristic Iron Man JARVIS-inspired talking AI assistant with voice input, spoken responses, and an animated glowing blue core.",
-  "requestFramePermissions": ["microphone"],
+  "requestFramePermissions": ["microphone", "camera", "geolocation"],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

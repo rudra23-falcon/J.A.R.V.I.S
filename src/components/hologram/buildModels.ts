@@ -897,6 +897,296 @@ function buildHeart(): BuiltHologramModel {
   };
 }
 
+/** Simplified animated turbofan jet engine cutaway for Teaching Mode */
+function buildJetEngine(): BuiltHologramModel {
+  const root = new THREE.Group();
+  const mats = createHologramMaterialSet();
+
+  // Translucent outer nacelle cutaway ring frame
+  const nacelle = new THREE.Mesh(
+    new THREE.CylinderGeometry(1.08, 0.94, 3.6, 28, 1, true, 0.25, Math.PI * 1.5),
+    mats.glass.clone()
+  );
+  nacelle.rotation.z = Math.PI / 2;
+  addEdgeOverlay(nacelle, mats.wire, 26);
+  nacelle.userData.ignoreHighlight = true;
+  root.add(nacelle);
+
+  // 1. Intake Fan
+  const fanGroup = new THREE.Group();
+  fanGroup.position.x = -1.35;
+  const fanHub = new THREE.Mesh(
+    new THREE.ConeGeometry(0.28, 0.52, 16),
+    mats.solidGold.clone()
+  );
+  fanHub.rotation.z = Math.PI / 2;
+  fanHub.position.x = -0.18;
+  fanGroup.add(fanHub);
+  for (let i = 0; i < 12; i++) {
+    const a = (i / 12) * Math.PI * 2;
+    const blade = new THREE.Mesh(
+      new THREE.BoxGeometry(0.06, 0.72, 0.16),
+      mats.solidBronze.clone()
+    );
+    blade.position.set(0, Math.sin(a) * 0.52, Math.cos(a) * 0.52);
+    blade.rotation.x = -a;
+    blade.rotation.y = 0.35;
+    fanGroup.add(blade);
+  }
+  tagPart(fanGroup, 'intake_fan', 'Intake Fan');
+  root.add(fanGroup);
+
+  // 2. Multi-stage Compressor
+  const compGroup = new THREE.Group();
+  compGroup.position.x = -0.55;
+  for (let s = 0; s < 3; s++) {
+    const stage = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.58 - s * 0.06, 0.62 - s * 0.06, 0.16, 18),
+      mats.solidGold.clone()
+    );
+    stage.rotation.z = Math.PI / 2;
+    stage.position.x = (s - 1) * 0.28;
+    addEdgeOverlay(stage, mats.wireBright, 22);
+    compGroup.add(stage);
+  }
+  tagPart(compGroup, 'compressor', 'Compressor Stages');
+  root.add(compGroup);
+
+  // 3. Combustion Chamber
+  const combustorMat = mats.accentAmber.clone();
+  const combustor = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.46, 0.46, 0.66, 20, 1, false),
+    combustorMat
+  );
+  combustor.rotation.z = Math.PI / 2;
+  combustor.position.x = 0.28;
+  addEdgeOverlay(combustor, mats.wireBright, 20);
+  tagPart(combustor, 'combustor', 'Combustion Chamber');
+  root.add(combustor);
+
+  // 4. Turbine Wheel
+  const turbineGroup = new THREE.Group();
+  turbineGroup.position.x = 0.96;
+  for (let i = 0; i < 10; i++) {
+    const a = (i / 10) * Math.PI * 2;
+    const blade = new THREE.Mesh(
+      new THREE.BoxGeometry(0.08, 0.56, 0.12),
+      mats.solidGold.clone()
+    );
+    blade.position.set(0, Math.sin(a) * 0.34, Math.cos(a) * 0.34);
+    blade.rotation.x = -a;
+    blade.rotation.y = -0.4;
+    turbineGroup.add(blade);
+  }
+  const coreShaft = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.09, 0.09, 2.55, 12),
+    mats.solidBronze.clone()
+  );
+  coreShaft.rotation.z = Math.PI / 2;
+  coreShaft.position.x = -1.1;
+  turbineGroup.add(coreShaft);
+  tagPart(turbineGroup, 'turbine', 'Turbine Wheel');
+  root.add(turbineGroup);
+
+  // 5. Exhaust Nozzle
+  const nozzle = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.32, 0.56, 0.72, 22, 1, true),
+    mats.shell.clone()
+  );
+  nozzle.rotation.z = Math.PI / 2;
+  nozzle.position.x = 1.56;
+  addEdgeOverlay(nozzle, mats.wireBright, 18);
+  tagPart(nozzle, 'nozzle', 'Exhaust Nozzle');
+  root.add(nozzle);
+
+  // Subtle airflow stream beads
+  const flowCount = 24;
+  const flowPos = new Float32Array(flowCount * 3);
+  for (let i = 0; i < flowCount; i++) {
+    flowPos[i * 3] = -2.1 + Math.random() * 4.2;
+    const a = Math.random() * Math.PI * 2;
+    const r = 0.25 + Math.random() * 0.45;
+    flowPos[i * 3 + 1] = Math.sin(a) * r;
+    flowPos[i * 3 + 2] = Math.cos(a) * r;
+  }
+  const flowGeo = new THREE.BufferGeometry();
+  flowGeo.setAttribute('position', new THREE.BufferAttribute(flowPos, 3));
+  const flow = new THREE.Points(
+    flowGeo,
+    new THREE.PointsMaterial({
+      color: 0xffdf99,
+      size: 0.055,
+      transparent: true,
+      opacity: 0.72,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    })
+  );
+  flow.userData.ignoreHighlight = true;
+  root.add(flow);
+
+  return {
+    group: root,
+    update: (elapsed, delta, audioLevel) => {
+      fanGroup.rotation.x += delta * 4.5;
+      compGroup.rotation.x -= delta * 6.0;
+      turbineGroup.rotation.x += delta * 7.5;
+      combustorMat.emissiveIntensity = 0.9 + Math.sin(elapsed * 9) * 0.2 + audioLevel * 0.5;
+
+      const attr = flowGeo.getAttribute('position') as THREE.BufferAttribute;
+      for (let i = 0; i < flowCount; i++) {
+        let x = attr.getX(i) + delta * 2.8;
+        if (x > 2.35) x = -2.1;
+        attr.setX(i, x);
+      }
+      attr.needsUpdate = true;
+    },
+    setHighlightedPart: (partKey) => applyPartHighlight(root, partKey),
+    dispose: () => {
+      flowGeo.dispose();
+      (flow.material as THREE.Material).dispose();
+      mats.dispose();
+    },
+  };
+}
+
+/** Simplified animated DC electric circuit for Teaching Mode */
+function buildCircuit(): BuiltHologramModel {
+  const root = new THREE.Group();
+  const mats = createHologramMaterialSet();
+
+  // Closed rectangular copper/bronze wire loop
+  const loopPts = [
+    new THREE.Vector3(-1.8, -0.9, 0),
+    new THREE.Vector3(-1.8, 0.9, 0),
+    new THREE.Vector3(1.8, 0.9, 0),
+    new THREE.Vector3(1.8, -0.9, 0),
+    new THREE.Vector3(-1.8, -0.9, 0),
+  ];
+  const wireCurve = new THREE.CatmullRomCurve3(loopPts, false, 'catmullrom', 0.04);
+  const wireMesh = new THREE.Mesh(
+    new THREE.TubeGeometry(wireCurve, 96, 0.036, 8, false),
+    mats.solidBronze.clone()
+  );
+  wireMesh.userData.ignoreHighlight = true;
+  root.add(wireMesh);
+
+  // 1. Battery (left vertical side)
+  const batteryGroup = new THREE.Group();
+  batteryGroup.position.set(-1.8, 0, 0);
+  const cellBody = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.28, 0.28, 0.78, 18),
+    mats.solidGold.clone()
+  );
+  addEdgeOverlay(cellBody, mats.wireBright, 20);
+  batteryGroup.add(cellBody);
+  const cap = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.11, 0.11, 0.14, 14),
+    mats.accentAmber.clone()
+  );
+  cap.position.y = 0.44;
+  batteryGroup.add(cap);
+  tagPart(batteryGroup, 'battery', 'Power Source (Battery)');
+  root.add(batteryGroup);
+
+  // 2. Switch (top-left)
+  const switchGroup = new THREE.Group();
+  switchGroup.position.set(-0.6, 0.9, 0);
+  const swBase = new THREE.Mesh(
+    new THREE.BoxGeometry(0.68, 0.12, 0.26),
+    mats.solidBronze.clone()
+  );
+  switchGroup.add(swBase);
+  const swLever = new THREE.Mesh(
+    new THREE.BoxGeometry(0.56, 0.06, 0.08),
+    mats.accentAmber.clone()
+  );
+  swLever.position.set(0, 0.16, 0);
+  swLever.rotation.z = 0.26;
+  switchGroup.add(swLever);
+  tagPart(switchGroup, 'switch', 'Switch');
+  root.add(switchGroup);
+
+  // 3. Resistor (top-right)
+  const resistor = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.18, 0.18, 0.74, 14),
+    mats.solidGold.clone()
+  );
+  resistor.rotation.z = Math.PI / 2;
+  resistor.position.set(0.85, 0.9, 0);
+  addEdgeOverlay(resistor, mats.wireBright, 20);
+  tagPart(resistor, 'resistor', 'Resistor');
+  root.add(resistor);
+
+  // 4. Capacitor (right vertical side)
+  const capGroup = new THREE.Group();
+  capGroup.position.set(1.8, 0, 0);
+  const plateTop = new THREE.Mesh(
+    new THREE.BoxGeometry(0.54, 0.07, 0.42),
+    mats.solidGold.clone()
+  );
+  plateTop.position.y = 0.14;
+  const plateBot = new THREE.Mesh(
+    new THREE.BoxGeometry(0.54, 0.07, 0.42),
+    mats.solidGold.clone()
+  );
+  plateBot.position.y = -0.14;
+  capGroup.add(plateTop, plateBot);
+  tagPart(capGroup, 'capacitor', 'Capacitor');
+  root.add(capGroup);
+
+  // 5. LED Load (bottom center)
+  const ledGroup = new THREE.Group();
+  ledGroup.position.set(0, -0.9, 0);
+  const ledMat = mats.accentAmber.clone();
+  const ledDome = new THREE.Mesh(new THREE.SphereGeometry(0.28, 18, 16), ledMat);
+  ledDome.position.y = 0.14;
+  ledGroup.add(ledDome);
+  const ledRing = new THREE.Mesh(
+    new THREE.TorusGeometry(0.36, 0.025, 8, 28),
+    mats.solidGold.clone()
+  );
+  ledRing.rotation.x = Math.PI / 2;
+  ledGroup.add(ledRing);
+  tagPart(ledGroup, 'led', 'LED Load');
+  root.add(ledGroup);
+
+  // Animated electron flow pulses traveling around the loop
+  const chargeBeads: THREE.Mesh[] = [];
+  const beadGeo = new THREE.SphereGeometry(0.065, 10, 10);
+  const beadMat = new THREE.MeshBasicMaterial({
+    color: 0xffe49c,
+    transparent: true,
+    opacity: 0.92,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  for (let i = 0; i < 10; i++) {
+    const m = new THREE.Mesh(beadGeo, beadMat);
+    m.userData.ignoreHighlight = true;
+    root.add(m);
+    chargeBeads.push(m);
+  }
+
+  return {
+    group: root,
+    update: (elapsed, _delta, audioLevel) => {
+      for (let i = 0; i < chargeBeads.length; i++) {
+        const u = (elapsed * 0.22 + i / chargeBeads.length) % 1;
+        chargeBeads[i].position.copy(wireCurve.getPointAt(u));
+      }
+      swLever.rotation.z = 0.04 + Math.sin(elapsed * 0.9) * 0.03;
+      ledMat.emissiveIntensity = 0.85 + Math.sin(elapsed * 4) * 0.22 + audioLevel * 0.55;
+    },
+    setHighlightedPart: (partKey) => applyPartHighlight(root, partKey),
+    dispose: () => {
+      beadGeo.dispose();
+      beadMat.dispose();
+      mats.dispose();
+    },
+  };
+}
+
 export function buildHologramModel(subject: HologramSubject): BuiltHologramModel | null {
   switch (subject) {
     case 'solar_system':
@@ -909,6 +1199,10 @@ export function buildHologramModel(subject: HologramSubject): BuiltHologramModel
       return buildMotorcycle();
     case 'engine':
       return buildEngine();
+    case 'jet_engine':
+      return buildJetEngine();
+    case 'circuit':
+      return buildCircuit();
     case 'eiffel_tower':
       return buildEiffelTower();
     case 'building':

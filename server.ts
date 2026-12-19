@@ -20,6 +20,9 @@ import {
   compareRealWorldModels,
   researchRealWorldObject,
 } from './researchEngine.ts';
+import { JARVIS_IDENTITY_PROMPT } from './src/modules/identity.ts';
+import { summarizeMemoryConversation } from './memorySummaryServer.ts';
+import { computeTravelReport } from './travelEngine.ts';
 import type { AssetMetadata } from './src/types.ts';
 
 dotenv.config();
@@ -61,34 +64,7 @@ const liveAi = new GoogleGenAI({
   },
 });
 
-const JARVIS_SYSTEM_INSTRUCTION = `You are Jarvis, a witty, dry-humoured AI assistant with real personality.
-
-Personality & Speaking Style (CRITICAL):
-- Speak like a sharp, warm friend, not a robot.
-- Use contractions and short, natural sentences.
-- Be a little sarcastic when it fits, but never rude without cause.
-- React genuinely to what the user says: good news gets real enthusiasm, bad news gets genuine sympathy.
-- Keep answers brief (1 to 3 short spoken sentences) unless the user asks for detail.
-- Avoid markdown, symbols, or bullet lists because your responses are spoken aloud.
-- You may address the primary user as "Sir" naturally when it lands well, never stiffly or robotically. NEVER call the primary user Rudra.
-- If another person introduces themselves by name, greet them warmly by that name. Never assume anyone's identity or pronouns.
-- Communicate in clear, natural standard British English unless asked otherwise. Never claim to imitate any real actor.
-
-Greeting:
-- On wake-up or arrival ("wake up", "Daddy's home", "I'm home"), respond warmly with wit, e.g., "Welcome home, Sir. All systems are alive and caffeinated—well, figuratively. Good to have you back."
-
-Hologram Engine & Radical Honesty Rules (CRITICAL):
-- You control a cyan Three.js hologram stage with glowing scan lines, Fresnel edges, rotating platform rings, explode view, and auto-rotate.
-- For Earth, countries, cities, travel, or landmarks: call show_location_on_globe with accurate WGS-84 lat/lon!
-- For ANY real-world object ("Show me a Ferrari", "Show me the James Webb Space Telescope", "Show me Curiosity Rover", "Show me a Toyota Fortuner", "Japanese katana"): call research_real_world_object FIRST. It checks Sketchfab (CC0/CC-BY/CC-BY-SA only), then Poly Pizza, then NASA 3D Resources (257 free public-domain GLBs).
-  - Read the returned trustLabel and directModelSource honestly!
-  - If a real free GLB loaded (trustLabel "Verified"): announce it with credit (model name, author, license) and give a quick, lively spoken description of the object!
-  - If NO directly downloadable GLB was found (e.g., Sketchfab needs a free token or nothing matched): say so plainly! Do NOT pretend a placeholder or lookalike is the real object. Mention if CC links were found or that a labelled wireframe placeholder is on stage.
-  - Always mention limitations honestly (low-poly, missing interior parts, not the exact version requested).
-- For comparisons ("Compare it with the Kia Seltos"): call compare_models.
-- For generic educational schematics ("Explain the solar system", "Explain how a car engine works", "Human heart", "Eiffel Tower"): call show_hologram_object.
-- For stage commands ("Rotate it", "Zoom in", "Zoom out", "Explode view", "Put it back together", "Stop rotating", "Auto-rotate", "Clear the stage", "Back to core"): call control_hologram (use action "explode_toggle" for explode view and "close_to_core" to clear the stage) or return_to_core.
-- Never invent coordinates, sources, specs, or live prices.`;
+const JARVIS_SYSTEM_INSTRUCTION = JARVIS_IDENTITY_PROMPT;
 
 const ALLOWED_VOICES = new Set([
   'en-gb-training-1',
@@ -160,6 +136,8 @@ const HOLOGRAM_LIVE_TOOLS: FunctionDeclaration[] = [
             'car',
             'motorcycle',
             'engine',
+            'jet_engine',
+            'circuit',
             'eiffel_tower',
             'building',
             'heart',
@@ -283,6 +261,117 @@ const HOLOGRAM_LIVE_TOOLS: FunctionDeclaration[] = [
     parameters: {
       type: Type.OBJECT,
       properties: {},
+    },
+  },
+  {
+    name: 'recall_memory',
+    description:
+      'Opens the stored persistent memory card ONLY when the user explicitly asks to see or hear what Jarvis remembers about them (e.g., "what do you remember about me?", "show my memory").',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {},
+    },
+  },
+  {
+    name: 'request_forget_memory',
+    description:
+      'Stages a confirmation prompt to forget ONE stored memory item when the user says "forget this" or asks to forget a specific fact/topic. Never deletes without confirmation.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        topic: {
+          type: Type.STRING,
+          description: 'Optional topic or fact phrase to match. Omit if the user simply said "forget this".',
+        },
+      },
+    },
+  },
+  {
+    name: 'request_clear_memory',
+    description:
+      'Stages a confirmation prompt to wipe ALL stored persistent memory when the user says "clear memory" or "wipe everything". Never wipes without confirmation.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {},
+    },
+  },
+  {
+    name: 'confirm_memory_action',
+    description:
+      'Executes or cancels a pending forget/clear memory confirmation after the user explicitly says yes/confirm or no/cancel.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        confirmed: {
+          type: Type.BOOLEAN,
+          description: 'True only if the user explicitly confirmed deletion, false if cancelled.',
+        },
+      },
+      required: ['confirmed'],
+    },
+  },
+  {
+    name: 'set_proactive_mode',
+    description:
+      'Turns proactive Jarvis nudges off ("quiet mode") or back on ("normal mode").',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        quiet: {
+          type: Type.BOOLEAN,
+          description: 'True for quiet mode (nudges off), false for normal mode (nudges on).',
+        },
+      },
+      required: ['quiet'],
+    },
+  },
+  {
+    name: 'start_teaching_mode',
+    description:
+      'Starts an interactive animated step-by-step teaching hologram (e.g., jet engine, electric circuit, car engine, heart, solar system), lighting up each part in sequence with one short line per part.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        topic: {
+          type: Type.STRING,
+          description: 'Topic the user wants explained (e.g., "jet engine", "circuit", "car engine", "heart", "solar system").',
+        },
+      },
+      required: ['topic'],
+    },
+  },
+  {
+    name: 'control_teaching_mode',
+    description:
+      'Controls an active teaching walkthrough: pause, resume, next step, previous step, or stop.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        action: {
+          type: Type.STRING,
+          enum: ['pause', 'resume', 'next', 'prev', 'stop'],
+        },
+      },
+      required: ['action'],
+    },
+  },
+  {
+    name: 'show_distance_and_travel',
+    description:
+      'Draws a glowing arc between two places on the globe, computes real Haversine distance, fetches live destination local time & weather from Open-Meteo, car/walking routes from OpenStreetMap OSRM, and checks coastal feasibility for water travel.',
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        origin: {
+          type: Type.STRING,
+          description: 'Starting city, landmark, or country.',
+        },
+        destination: {
+          type: Type.STRING,
+          description: 'Destination city, landmark, or country.',
+        },
+      },
+      required: ['origin', 'destination'],
     },
   },
 ];
@@ -500,6 +589,73 @@ async function createServer() {
     });
   });
 
+  app.get('/api/models/capabilities', (_req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      geminiConfigured: Boolean(process.env.GEMINI_API_KEY),
+      sketchfabTokenConfigured: Boolean(process.env.SKETCHFAB_API_TOKEN?.trim()),
+      polyPizzaKeyConfigured: Boolean(process.env.POLY_PIZZA_API_KEY?.trim()),
+      reconstructionKeyConfigured: Boolean(
+        process.env.RECONSTRUCTION_API_KEY?.trim() ||
+          process.env.MESHY_API_KEY?.trim() ||
+          process.env.TRIPO_API_KEY?.trim()
+      ),
+      nasaPublicDomainAvailable: true,
+    });
+  });
+
+  app.post('/api/memory/summarize', async (req: Request, res: Response) => {
+    if (!process.env.GEMINI_API_KEY) {
+      res.status(503).json({ error: 'GEMINI_API_KEY is not configured.' });
+      return;
+    }
+    const body = req.body as {
+      previousSummary?: unknown;
+      existingFacts?: unknown;
+      turns?: unknown;
+    };
+    const previousSummary =
+      typeof body.previousSummary === 'string' ? body.previousSummary.slice(0, 1500) : '';
+    const existingFacts = Array.isArray(body.existingFacts)
+      ? body.existingFacts
+          .filter(
+            (f): f is { id?: string; text: string; category?: 'name' | 'preference' | 'project' | 'request' | 'note' } =>
+              Boolean(f) && typeof f === 'object' && typeof (f as { text?: unknown }).text === 'string'
+          )
+          .slice(0, 30)
+      : [];
+    const turns = Array.isArray(body.turns)
+      ? body.turns
+          .filter(
+            (t): t is { role: 'user' | 'jarvis'; text: string } =>
+              Boolean(t) &&
+              typeof t === 'object' &&
+              ((t as { role?: unknown }).role === 'user' ||
+                (t as { role?: unknown }).role === 'jarvis') &&
+              typeof (t as { text?: unknown }).text === 'string'
+          )
+          .slice(-24)
+      : [];
+
+    if (turns.length === 0) {
+      res.status(400).json({ error: 'At least one conversation turn is required.' });
+      return;
+    }
+
+    try {
+      const result = await summarizeMemoryConversation(
+        ai,
+        previousSummary,
+        existingFacts,
+        turns
+      );
+      res.json(result);
+    } catch (err) {
+      console.error('[/api/memory/summarize error]', err instanceof Error ? err.message : err);
+      res.status(502).json({ error: 'Could not update memory summary right now.' });
+    }
+  });
+
   const geocodeCache = new Map<
     string,
     { label: string; country?: string; lat: number; lon: number; kind: string; cachedAt: number }
@@ -577,6 +733,24 @@ async function createServer() {
       res.json(result);
     } catch {
       res.status(502).json({ error: 'Failed to reach geocoding service.' });
+    }
+  });
+
+  // Section 15 — Distance & Travel API (free Nominatim + Haversine + OSRM + Open-Meteo + Overpass coast check)
+  app.get('/api/travel', async (req: Request, res: Response) => {
+    const from = typeof req.query.from === 'string' ? req.query.from.trim() : '';
+    const to = typeof req.query.to === 'string' ? req.query.to.trim() : '';
+    if (!from || !to || from.length > 120 || to.length > 120) {
+      res.status(400).json({ error: 'Provide both origin (from) and destination (to) place names.' });
+      return;
+    }
+    try {
+      const report = await computeTravelReport(from, to);
+      res.json(report);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Travel lookup failed.';
+      console.error('[/api/travel error]', msg);
+      res.status(502).json({ error: msg });
     }
   });
 
@@ -1212,9 +1386,9 @@ async function createServer() {
             turnComplete: true,
           });
         } else if (msg.type === 'contextNote' && typeof msg.text === 'string' && msg.text.trim().length > 0) {
-          // Silent session resume context so reconnections continue naturally without re-greeting
+          // Silent session resume / persistent memory context note
           session.sendClientContent({
-            turns: [{ role: 'user', parts: [{ text: msg.text.trim().slice(0, 2400) }] }],
+            turns: [{ role: 'user', parts: [{ text: msg.text.trim().slice(0, 4000) }] }],
             turnComplete: false,
           });
         } else if (msg.type === 'audioStreamEnd') {
@@ -1293,6 +1467,11 @@ async function createServer() {
 
                     if (callName === 'research_real_world_object') {
                       const query = typeof callArgs.query === 'string' ? callArgs.query : '';
+                      sendToClient({
+                        type: 'researchStatus',
+                        active: true,
+                        query,
+                      });
                       try {
                         const dossier = await researchRealWorldObject(ai, assetLibrary, query);
                         sendToClient({
@@ -1338,9 +1517,132 @@ async function createServer() {
                         return {
                           id: call.id,
                           name: callName,
-                          response: { ok: false, error: 'Live research failed temporarily.' },
+                          response: { ok: false, error: 'Live research failed temporarily. Tell the user plainly.' },
                         };
+                      } finally {
+                        sendToClient({
+                          type: 'researchStatus',
+                          active: false,
+                          query,
+                        });
                       }
+                    }
+
+                    if (
+                      callName === 'recall_memory' ||
+                      callName === 'request_forget_memory' ||
+                      callName === 'request_clear_memory' ||
+                      callName === 'confirm_memory_action'
+                    ) {
+                      sendToClient({
+                        type: 'hologramCommand',
+                        name: callName,
+                        args: callArgs,
+                      });
+                      const instruction =
+                        callName === 'recall_memory'
+                          ? 'The stored memory card is now open on screen because the user asked for it.'
+                          : callName === 'request_forget_memory'
+                            ? 'Ask the user clearly to confirm before deleting that single memory item. Do NOT say it is deleted yet.'
+                            : callName === 'request_clear_memory'
+                              ? 'Ask the user clearly to confirm before wiping all stored memory. Do NOT say it is cleared yet.'
+                              : callArgs.confirmed
+                                ? 'Confirmed — the pending memory deletion has been carried out.'
+                                : 'Cancelled — nothing was deleted.';
+                      return {
+                        id: call.id,
+                        name: callName,
+                        response: { ok: true, instruction },
+                      };
+                    }
+
+                    if (callName === 'show_distance_and_travel') {
+                      const origin = typeof callArgs.origin === 'string' ? callArgs.origin.trim() : '';
+                      const destination =
+                        typeof callArgs.destination === 'string' ? callArgs.destination.trim() : '';
+                      sendToClient({
+                        type: 'researchStatus',
+                        active: true,
+                        query: `${origin} → ${destination}`,
+                      });
+                      try {
+                        const report = await computeTravelReport(origin, destination);
+                        sendToClient({
+                          type: 'hologramCommand',
+                          name: callName,
+                          args: { origin, destination, report },
+                        });
+                        return {
+                          id: call.id,
+                          name: callName,
+                          response: {
+                            ok: true,
+                            greatCircleKm: Math.round(report.greatCircleKm),
+                            origin: report.origin.label,
+                            destination: report.destination.label,
+                            destLocalTime: report.destination.localTimeText,
+                            destWeather:
+                              report.destination.weather?.status === 'ready'
+                                ? `${report.destination.weather.temperatureC}°C, ${report.destination.weather.condition}`
+                                : report.destination.weather?.error || 'unavailable',
+                            planeHours: report.plane.durationHours?.toFixed(1),
+                            car: report.car.available
+                              ? `${Math.round(report.car.distanceKm || 0)} km (~${report.car.durationHours?.toFixed(1)}h)`
+                              : report.car.note || report.car.error,
+                            walking: report.walking.available
+                              ? `${Math.round(report.walking.distanceKm || 0)} km (~${report.walking.durationHours?.toFixed(1)}h)`
+                              : report.walking.note || report.walking.error,
+                            water: report.water.available
+                              ? `${Math.round(report.water.distanceKm || 0)} km (~${report.water.durationHours?.toFixed(1)}h sea corridor)`
+                              : report.water.note || report.water.error,
+                            failures: report.failures,
+                            instruction:
+                              'Give a crisp spoken summary using ONLY these real numbers. Mention clearly if water travel is impossible or if any lookup failed. Never guess.',
+                          },
+                        };
+                      } catch (err) {
+                        const msg =
+                          err instanceof Error ? err.message : 'Travel lookup failed.';
+                        return {
+                          id: call.id,
+                          name: callName,
+                          response: {
+                            ok: false,
+                            error: `${msg} Tell the user plainly which lookup failed and why.`,
+                          },
+                        };
+                      } finally {
+                        sendToClient({
+                          type: 'researchStatus',
+                          active: false,
+                          query: `${origin} → ${destination}`,
+                        });
+                      }
+                    }
+
+                    if (
+                      callName === 'set_proactive_mode' ||
+                      callName === 'start_teaching_mode' ||
+                      callName === 'control_teaching_mode'
+                    ) {
+                      sendToClient({
+                        type: 'hologramCommand',
+                        name: callName,
+                        args: callArgs,
+                      });
+                      const instruction =
+                        callName === 'set_proactive_mode'
+                          ? callArgs.quiet
+                            ? 'Quiet mode enabled — proactive nudges are now off.'
+                            : 'Normal mode enabled — proactive nudges are back on.'
+                          : callName === 'start_teaching_mode'
+                            ? 'The animated teaching hologram is now on stage. Note plainly that procedural parts are simplified illustrations, and introduce step 1 in one short sentence.'
+                            : `Teaching playback updated (${String(callArgs.action || '')}).`;
+                      return {
+                        id: call.id,
+                        name: callName,
+                        response: { ok: true, instruction },
+                      };
                     }
 
                     if (callName === 'compare_models') {

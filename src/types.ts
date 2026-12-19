@@ -71,6 +71,8 @@ export type HologramSubject =
   | 'car'
   | 'motorcycle'
   | 'engine'
+  | 'jet_engine'
+  | 'circuit'
   | 'eiffel_tower'
   | 'building'
   | 'heart'
@@ -108,6 +110,55 @@ export interface GlobeTarget {
   lon: number;
   zoom?: number;
   summary?: string;
+}
+
+export interface GlobeArc {
+  origin: { label: string; lat: number; lon: number };
+  destination: { label: string; lat: number; lon: number };
+}
+
+export interface TravelModeEstimate {
+  available: boolean;
+  distanceKm?: number;
+  durationHours?: number;
+  note?: string;
+  source?: string;
+  error?: string;
+}
+
+export interface TravelReport {
+  origin: {
+    label: string;
+    country?: string;
+    lat: number;
+    lon: number;
+    nearCoast?: boolean;
+  };
+  destination: {
+    label: string;
+    country?: string;
+    lat: number;
+    lon: number;
+    timeZone?: string;
+    localTimeText?: string;
+    localDateText?: string;
+    nearCoast?: boolean;
+    weather?: {
+      status: 'ready' | 'unavailable';
+      temperatureC?: number;
+      condition?: string;
+      windKmh?: number;
+      precipitationMm?: number;
+      error?: string;
+    };
+  };
+  greatCircleKm: number;
+  plane: TravelModeEstimate;
+  car: TravelModeEstimate;
+  walking: TravelModeEstimate;
+  water: TravelModeEstimate;
+  failures: Array<{ source: string; reason: string }>;
+  fetchedAt: number;
 }
 
 export type HologramTrustLabel = 'Verified' | 'Reconstructed' | 'Approximate';
@@ -241,6 +292,7 @@ export interface HologramState {
   subtitle?: string;
   summary?: string;
   globeTarget?: GlobeTarget | null;
+  globeArc?: GlobeArc | null;
   highlightPart?: string | null;
   assetMeta?: AssetMetadata | null;
   research?: ResearchDossier | null;
@@ -251,6 +303,68 @@ export interface HologramState {
   updatedAt: number;
 }
 
+export interface ModelCapabilities {
+  geminiConfigured: boolean;
+  sketchfabTokenConfigured: boolean;
+  polyPizzaKeyConfigured: boolean;
+  reconstructionKeyConfigured: boolean;
+  nasaPublicDomainAvailable: boolean;
+}
+
+export interface NeedsSetupItem {
+  id: string;
+  title: string;
+  status: 'ready' | 'needs-setup' | 'browser-limit';
+  missingKey?: string;
+  explanation: string;
+}
+
+export interface MemoryTurn {
+  role: 'user' | 'jarvis';
+  text: string;
+  timestamp: number;
+}
+
+export interface MemoryFact {
+  id: string;
+  text: string;
+  category: 'name' | 'preference' | 'project' | 'request' | 'note';
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface MemoryProfile {
+  key: 'primary';
+  summary: string;
+  updatedAt: number;
+  lastSessionId?: string;
+}
+
+export interface MemoryConversation {
+  id: string;
+  title: string;
+  startedAt: number;
+  endedAt: number;
+  turns: MemoryTurn[];
+  summarized: boolean;
+}
+
+export interface MemorySnapshot {
+  profile: MemoryProfile;
+  facts: MemoryFact[];
+  conversations: MemoryConversation[];
+}
+
+export interface MemoryForgetTarget {
+  kind: 'fact' | 'conversation';
+  id: string;
+  label: string;
+}
+
+export type PendingMemoryAction =
+  | { type: 'forget-one'; target: MemoryForgetTarget }
+  | { type: 'clear-all' };
+
 export interface HologramCommandPayload {
   name:
     | 'show_location_on_globe'
@@ -259,6 +373,14 @@ export interface HologramCommandPayload {
     | 'research_real_world_object'
     | 'compare_models'
     | 'control_hologram'
-    | 'return_to_core';
+    | 'return_to_core'
+    | 'recall_memory'
+    | 'request_forget_memory'
+    | 'request_clear_memory'
+    | 'confirm_memory_action'
+    | 'set_proactive_mode'
+    | 'start_teaching_mode'
+    | 'control_teaching_mode'
+    | 'show_distance_and_travel';
   args: Record<string, unknown>;
 }

@@ -1,14 +1,14 @@
 import * as THREE from 'three';
 
 export const HOLO_PALETTE = {
-  obsidian: 0x02060f,
-  darkBronze: 0x062344,
-  antiqueBronze: 0x0b5ea8,
-  metallicGold: 0x1aa7ff,
-  champagneGold: 0x7ce8ff,
-  warmAmber: 0x00d9ff,
-  highlight: 0xcff7ff,
-  deepAmber: 0x0e6fd1,
+  obsidian: 0x070605,
+  darkBronze: 0x2b1a0c,
+  antiqueBronze: 0x8f5b28,
+  metallicGold: 0xc99446,
+  champagneGold: 0xe8c98a,
+  warmAmber: 0xd98a36,
+  highlight: 0xf7e6be,
+  deepAmber: 0x9c5c1e,
 } as const;
 
 export interface HologramMaterialSet {
@@ -128,7 +128,7 @@ export function tagPart(obj: THREE.Object3D, partKey: string, partLabel: string)
   });
 }
 
-/** Creates an electric-blue Iron Man HUD radial emitter disc beneath 3D holograms & real PBR models */
+/** Creates a warm bronze & antique gold HUD radial emitter disc beneath 3D holograms & real PBR models */
 export function createHoloStageDisc(radius = 2.6): THREE.Group {
   const group = new THREE.Group();
 
@@ -140,14 +140,14 @@ export function createHoloStageDisc(radius = 2.6): THREE.Group {
     const cx = 256;
     const cy = 256;
     const grad = ctx.createRadialGradient(cx, cy, 8, cx, cy, 248);
-    grad.addColorStop(0, 'rgba(124, 232, 255, 0.28)');
-    grad.addColorStop(0.35, 'rgba(26, 167, 255, 0.16)');
-    grad.addColorStop(0.75, 'rgba(11, 94, 168, 0.06)');
+    grad.addColorStop(0, 'rgba(232, 201, 138, 0.24)');
+    grad.addColorStop(0.35, 'rgba(196, 136, 62, 0.14)');
+    grad.addColorStop(0.75, 'rgba(120, 74, 30, 0.05)');
     grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, 512, 512);
 
-    ctx.strokeStyle = 'rgba(104, 224, 255, 0.34)';
+    ctx.strokeStyle = 'rgba(214, 168, 92, 0.34)';
     ctx.lineWidth = 1.5;
     for (const r of [72, 132, 192, 236]) {
       ctx.beginPath();
@@ -156,8 +156,8 @@ export function createHoloStageDisc(radius = 2.6): THREE.Group {
     }
 
     // Segmented arc calibration ticks
-    ctx.strokeStyle = 'rgba(0, 217, 255, 0.48)';
-    ctx.lineWidth = 2.2;
+    ctx.strokeStyle = 'rgba(232, 190, 114, 0.46)';
+    ctx.lineWidth = 2.0;
     for (const [a0, a1] of [
       [0.2, 1.05],
       [1.8, 2.7],
@@ -169,7 +169,7 @@ export function createHoloStageDisc(radius = 2.6): THREE.Group {
       ctx.stroke();
     }
 
-    ctx.strokeStyle = 'rgba(56, 189, 248, 0.18)';
+    ctx.strokeStyle = 'rgba(184, 128, 56, 0.16)';
     ctx.lineWidth = 1;
     for (let i = 0; i < 12; i++) {
       const a = (i * Math.PI) / 6;

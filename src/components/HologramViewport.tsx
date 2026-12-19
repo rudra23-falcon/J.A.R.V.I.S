@@ -40,11 +40,19 @@ export interface GlbLoadStatus {
   partCount?: number;
 }
 
+export interface HologramGestureHandle {
+  zoomBy: (delta: number) => void;
+  rotateBy: (deltaRad: number) => void;
+  panBy: (dx: number, dy: number) => void;
+  scaleBy: (delta: number) => void;
+}
+
 interface HologramViewportProps {
   hologram: HologramState;
   visualState: JarvisVisualState;
   audioLevel: number;
   cameraSignal: CameraActionSignal | null;
+  gestureHandleRef?: React.MutableRefObject<HologramGestureHandle | null>;
   onCoreClick?: () => void;
   onGlbStatus?: (status: GlbLoadStatus | null) => void;
   onGlbPartsDiscovered?: (parts: ModelPartMeta[]) => void;
@@ -207,7 +215,7 @@ function prepareGlbModel(root: THREE.Group, initialStyle: 'hologram' | 'pbr'): P
 
   applyStyle(initialStyle);
 
-  const highlightTint = new THREE.Color(0x00d9ff);
+  const highlightTint = new THREE.Color(0xe6b45c);
 
   const setHighlight = (partKey: string | null) => {
     const q = partKey ? partKey.trim().toLowerCase() : null;
@@ -288,6 +296,7 @@ export function HologramViewport({
   visualState,
   audioLevel,
   cameraSignal,
+  gestureHandleRef,
   onCoreClick,
   onGlbStatus,
   onGlbPartsDiscovered,
@@ -338,6 +347,8 @@ export function HologramViewport({
   } | null>(null);
   const maxAnisoRef = useRef<number>(1);
   const transitionScaleRef = useRef<number>(1);
+  const gestureScaleRef = useRef<number>(1);
+  const gesturePanRef = useRef<THREE.Vector2>(new THREE.Vector2(0, 0));
   const fadeRef = useRef<number>(0);
   const explodeRef = useRef<number>(0);
   const lastSignalIdRef = useRef<number>(0);
@@ -350,7 +361,7 @@ export function HologramViewport({
     }
   }, [hologram.autoRotate]);
 
-  // Sync render style toggle (cyan hologram shader vs original solid PBR)
+  // Sync render style toggle (warm bronze-amber hologram shader vs original solid PBR)
   useEffect(() => {
     if (activeGlbCtrlRef.current && hologram.subject === 'custom_glb') {
       activeGlbCtrlRef.current.setRenderStyle(hologram.renderStyle || 'hologram');
@@ -387,16 +398,16 @@ export function HologramViewport({
         lights.fill.intensity = 0.95;
         lights.renderer.toneMappingExposure = 1.08;
       } else {
-        lights.hemi.color.setHex(0x9beeff);
-        lights.hemi.groundColor.setHex(0x041226);
+        lights.hemi.color.setHex(0xf2d9ab);
+        lights.hemi.groundColor.setHex(0x160f09);
         lights.hemi.intensity = 0.72;
-        lights.key.color.setHex(0xd8f6ff);
-        lights.key.intensity = 2.35;
-        lights.rim.color.setHex(0x00d9ff);
-        lights.rim.intensity = 1.55;
-        lights.fill.color.setHex(0x0e6fd1);
-        lights.fill.intensity = 0.6;
-        lights.renderer.toneMappingExposure = 1.12;
+        lights.key.color.setHex(0xffe2b2);
+        lights.key.intensity = 2.25;
+        lights.rim.color.setHex(0xc98a3e);
+        lights.rim.intensity = 1.45;
+        lights.fill.color.setHex(0x7c542c);
+        lights.fill.intensity = 0.52;
+        lights.renderer.toneMappingExposure = 1.08;
       }
     }
 
@@ -484,8 +495,8 @@ export function HologramViewport({
             },
           };
           stage.add(wrapper);
-          transitionScaleRef.current = 0.78;
-          fadeRef.current = 0.02;
+          transitionScaleRef.current = 0.9;
+          fadeRef.current = 0.0;
           onGlbPartsRef.current?.(ctrl.parts);
           onGlbStatusRef.current?.({
             state: 'loaded',
@@ -594,10 +605,24 @@ export function HologramViewport({
     } else if (state.subject === 'earth' && globeRef.current) {
       const spec = HOLOGRAM_SUBJECT_SPECS.earth;
       const target = state.globeTarget ?? null;
-      globeRef.current.controller.focusTarget(target);
+      const arc = state.globeArc ?? null;
+      globeRef.current.controller.setArc(arc);
+      globeRef.current.controller.focusTarget(arc ? null : target);
       globeRef.current.controller.setHighlightedPart(state.highlightPart ?? null);
 
-      if (target && target.kind !== 'planet') {
+      if (arc) {
+        autoRotateRef.current = false;
+        const p0 = getCameraPositionForLatLon(arc.origin.lat, arc.origin.lon, 1);
+        const p1 = getCameraPositionForLatLon(arc.destination.lat, arc.destination.lon, 1);
+        const mid = p0.clone().add(p1).normalize();
+        const angle = p0.angleTo(p1);
+        const dist = Math.min(6.4, Math.max(3.6, 3.1 + angle * 1.45));
+        cameraGoalRef.current = {
+          active: true,
+          pos: mid.multiplyScalar(dist),
+          lookAt: new THREE.Vector3(0, 0, 0),
+        };
+      } else if (target && target.kind !== 'planet') {
         autoRotateRef.current = false;
         const zoomDist =
           target.zoom ??
@@ -672,6 +697,10 @@ export function HologramViewport({
     hologram.globeTarget?.lat,
     hologram.globeTarget?.lon,
     hologram.globeTarget?.kind,
+    hologram.globeArc?.origin.lat,
+    hologram.globeArc?.origin.lon,
+    hologram.globeArc?.destination.lat,
+    hologram.globeArc?.destination.lon,
     hologram.assetMeta?.glbUrl,
     hologram.highlightPart,
     hologram.renderStyle,
@@ -708,7 +737,7 @@ export function HologramViewport({
     });
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.12;
+    renderer.toneMappingExposure = 1.08;
     renderer.shadowMap.enabled = !isSoftwareGl;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2));
@@ -722,28 +751,28 @@ export function HologramViewport({
     scene.environment = envTex;
     pmremGenerator.dispose();
 
-    const hemi = new THREE.HemisphereLight(0x9ee6ff, 0x051226, 0.78);
+    const hemi = new THREE.HemisphereLight(0xf2d9ab, 0x160f09, 0.72);
     scene.add(hemi);
 
-    const keyLight = new THREE.DirectionalLight(0xd9f5ff, 2.3);
+    const keyLight = new THREE.DirectionalLight(0xffe2b2, 2.25);
     keyLight.position.set(5, 8, 6);
     keyLight.castShadow = !isSoftwareGl;
     keyLight.shadow.mapSize.set(1024, 1024);
     keyLight.shadow.bias = -0.0005;
     scene.add(keyLight);
 
-    const rimLight = new THREE.DirectionalLight(0x00d9ff, 1.55);
+    const rimLight = new THREE.DirectionalLight(0xc98a3e, 1.45);
     rimLight.position.set(-5, 3.5, -5.5);
     scene.add(rimLight);
 
-    const fillLight = new THREE.DirectionalLight(0x1a74c8, 0.6);
+    const fillLight = new THREE.DirectionalLight(0x7c542c, 0.52);
     fillLight.position.set(-4.5, -1, 4.5);
     scene.add(fillLight);
 
     lightsRef.current = { hemi, key: keyLight, rim: rimLight, fill: fillLight, renderer };
 
-    // Subtle drifting cyan ambient particles across the dark blue-black void
-    const particles = createHoloParticles(420);
+    // Subtle drifting embers / fine gold dust across the deep charcoal void
+    const particles = createHoloParticles(320);
     scene.add(particles.points);
     particlesRef.current = particles;
 
@@ -869,6 +898,41 @@ export function HologramViewport({
       };
     };
 
+    if (gestureHandleRef) {
+      gestureHandleRef.current = {
+        zoomBy: (delta: number) => {
+          cameraGoalRef.current.active = false;
+          _offset.copy(camera.position).sub(controls.target);
+          _spherical.setFromVector3(_offset);
+          _spherical.radius = THREE.MathUtils.clamp(
+            _spherical.radius - delta * 0.45,
+            controls.minDistance,
+            controls.maxDistance
+          );
+          camera.position.setFromSpherical(_spherical).add(controls.target);
+        },
+        rotateBy: (deltaRad: number) => {
+          autoRotateRef.current = false;
+          cameraGoalRef.current.active = false;
+          _offset.copy(camera.position).sub(controls.target);
+          _spherical.setFromVector3(_offset);
+          _spherical.theta -= deltaRad;
+          camera.position.setFromSpherical(_spherical).add(controls.target);
+        },
+        panBy: (dx: number, dy: number) => {
+          gesturePanRef.current.x = THREE.MathUtils.clamp(gesturePanRef.current.x + dx, -2.4, 2.4);
+          gesturePanRef.current.y = THREE.MathUtils.clamp(gesturePanRef.current.y + dy, -1.6, 1.6);
+        },
+        scaleBy: (delta: number) => {
+          gestureScaleRef.current = THREE.MathUtils.clamp(
+            gestureScaleRef.current + delta,
+            0.55,
+            1.85
+          );
+        },
+      };
+    }
+
     syncSceneToHologram.current(hologramRef.current);
 
     if (!isSoftwareGl) {
@@ -917,15 +981,17 @@ export function HologramViewport({
       const elapsed = clock.getElapsedTime();
       const level = audioLevelRef.current;
 
-      // Smooth fade-in and scale entrance
-      fadeRef.current = THREE.MathUtils.damp(fadeRef.current, 1, 3.8, delta);
+      // Slow, smooth, luxurious hologram fade-in and scale entrance
+      fadeRef.current = THREE.MathUtils.damp(fadeRef.current, 1, 1.45, delta);
       transitionScaleRef.current = THREE.MathUtils.damp(
         transitionScaleRef.current,
         1,
-        5.5,
+        2.6,
         delta
       );
-      stageGroup.scale.setScalar(transitionScaleRef.current);
+      stageGroup.scale.setScalar(transitionScaleRef.current * gestureScaleRef.current);
+      stageGroup.position.x = THREE.MathUtils.damp(stageGroup.position.x, gesturePanRef.current.x, 8, delta);
+      stageGroup.position.y = THREE.MathUtils.damp(stageGroup.position.y, gesturePanRef.current.y, 8, delta);
 
       // Smooth explode view factor
       const targetExplode = hologramRef.current.exploded ? 1 : 0;
@@ -988,6 +1054,9 @@ export function HologramViewport({
 
     return () => {
       disposed = true;
+      if (gestureHandleRef) {
+        gestureHandleRef.current = null;
+      }
       cancelAnimationFrame(frameId);
       window.clearTimeout(frameId);
       window.removeEventListener('resize', onResize);

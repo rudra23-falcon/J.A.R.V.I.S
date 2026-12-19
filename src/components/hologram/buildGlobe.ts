@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { feature } from 'topojson-client';
 import type { Topology, GeometryCollection } from 'topojson-specification';
 import worldAtlas from 'world-atlas/countries-110m.json';
-import type { GlobeTarget } from '../../types';
+import type { GlobeArc, GlobeTarget } from '../../types';
 import { HOLO_PALETTE, applyPartHighlight, tagPart } from './hologramMaterials';
 import { latLonToVector3 } from './locations';
 import type { GlobeController } from './types';
@@ -331,23 +331,140 @@ export function buildHolographicGlobe(maxAnisotropy: number): {
   dust.userData.ignoreHighlight = true;
   root.add(dust);
 
+  // Second beacon pin (origin) + glowing geodesic arc group for distance & travel mode
+  const originBeacon = createBeaconGroup();
+  originBeacon.group.visible = false;
+  root.add(originBeacon.group);
+
+  const arcGroup = new THREE.Group();
+  arcGroup.visible = false;
+  arcGroup.userData.ignoreHighlight = true;
+  root.add(arcGroup);
+
+  let activeArcCurve: THREE.CatmullRomCurve3 | null = null;
+  let arcMesh: THREE.Mesh | null = null;
+  let arcGlowMesh: THREE.Mesh | null = null;
+  const arcBead = new THREE.Mesh(
+    new THREE.SphereGeometry(0.036, 14, 14),
+    new THREE.MeshBasicMaterial({
+      color: 0xfff3cf,
+      transparent: true,
+      opacity: 0.95,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    })
+  );
+  arcBead.visible = false;
+  arcGroup.add(arcBead);
+
+  const clearArcMeshes = () => {
+    if (arcMesh) {
+      arcGroup.remove(arcMesh);
+      arcMesh.geometry.dispose();
+      (arcMesh.material as THREE.Material).dispose();
+      arcMesh = null;
+    }
+    if (arcGlowMesh) {
+      arcGroup.remove(arcGlowMesh);
+      arcGlowMesh.geometry.dispose();
+      (arcGlowMesh.material as THREE.Material).dispose();
+      arcGlowMesh = null;
+    }
+    activeArcCurve = null;
+    arcBead.visible = false;
+  };
+
   const _normal = new THREE.Vector3();
   const _zAxis = new THREE.Vector3(0, 0, 1);
+
+  const placeBeacon = (grp: THREE.Group, lat: number, lon: number) => {
+    const pos = latLonToVector3(lat, lon, EARTH_RADIUS * 1.008);
+    grp.position.set(pos.x, pos.y, pos.z);
+    _normal.set(pos.x, pos.y, pos.z).normalize();
+    grp.quaternion.setFromUnitVectors(_zAxis, _normal);
+    grp.visible = true;
+  };
 
   const focusTarget = (target: GlobeTarget | null) => {
     if (!target || target.kind === 'planet') {
       beacon.group.visible = false;
       return;
     }
-    const pos = latLonToVector3(target.lat, target.lon, EARTH_RADIUS * 1.008);
-    beacon.group.position.set(pos.x, pos.y, pos.z);
-    _normal.set(pos.x, pos.y, pos.z).normalize();
-    beacon.group.quaternion.setFromUnitVectors(_zAxis, _normal);
-    beacon.group.visible = true;
+    placeBeacon(beacon.group, target.lat, target.lon);
+  };
+
+  const setArc = (arc: GlobeArc | null) => {
+    clearArcMeshes();
+    if (!arc) {
+      originBeacon.group.visible = false;
+      arcGroup.visible = false;
+      return;
+    }
+
+    placeBeacon(originBeacon.group, arc.origin.lat, arc.origin.lon);
+    placeBeacon(beacon.group, arc.destination.lat, arc.destination.lon);
+
+    const p0 = latLonToVector3(arc.origin.lat, arc.origin.lon, EARTH_RADIUS * 1.008);
+    const p1 = latLonToVector3(arc.destination.lat, arc.destination.lon, EARTH_RADIUS * 1.008);
+    const v0 = new THREE.Vector3(p0.x, p0.y, p0.z);
+    const v1 = new THREE.Vector3(p1.x, p1.y, p1.z);
+
+    const angle = v0.clone().normalize().angleTo(v1.clone().normalize());
+    const peakLift = Math.max(0.14, Math.min(0.88, angle * 0.42));
+    const segments = 48;
+    const pts: THREE.Vector3[] = [];
+    const n0 = v0.clone().normalize();
+    const n1 = v1.clone().normalize();
+
+    for (let i = 0; i <= segments; i++) {
+      const t = i / segments;
+      // Spherical linear interpolation for accurate great-circle curve
+      const sinTotal = Math.sin(angle);
+      let dir: THREE.Vector3;
+      if (sinTotal > 0.001) {
+        dir = n0
+          .clone()
+          .multiplyScalar(Math.sin((1 - t) * angle) / sinTotal)
+          .add(n1.clone().multiplyScalar(Math.sin(t * angle) / sinTotal));
+      } else {
+        dir = n0.clone().lerp(n1, t).normalize();
+      }
+      const r = EARTH_RADIUS * 1.008 + Math.sin(t * Math.PI) * peakLift;
+      pts.push(dir.multiplyScalar(r));
+    }
+
+    const curve = new THREE.CatmullRomCurve3(pts);
+    activeArcCurve = curve;
+
+    arcMesh = new THREE.Mesh(
+      new THREE.TubeGeometry(curve, 64, 0.012, 8, false),
+      new THREE.MeshBasicMaterial({
+        color: 0xffe49c,
+        transparent: true,
+        opacity: 0.94,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      })
+    );
+    arcGlowMesh = new THREE.Mesh(
+      new THREE.TubeGeometry(curve, 64, 0.028, 8, false),
+      new THREE.MeshBasicMaterial({
+        color: 0xc98a3e,
+        transparent: true,
+        opacity: 0.32,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      })
+    );
+    arcGroup.add(arcGlowMesh);
+    arcGroup.add(arcMesh);
+    arcBead.visible = true;
+    arcGroup.visible = true;
   };
 
   const controller: GlobeController = {
     focusTarget,
+    setArc,
     setHighlightedPart: (partKey) => {
       applyPartHighlight(root, partKey);
     },
@@ -366,6 +483,20 @@ export function buildHolographicGlobe(maxAnisotropy: number): {
         const innerScale = 1 + Math.sin(elapsed * 4.2) * 0.14;
         beacon.ringInner.scale.set(innerScale, innerScale, 1);
         beacon.spike.scale.z = 0.88 + audioLevel * 0.55;
+      }
+
+      if (originBeacon.group.visible) {
+        const pulse = ((elapsed * 1.15) + 0.5) % 1;
+        const outerScale = 0.8 + pulse * 1.5;
+        originBeacon.ringOuter.scale.set(outerScale, outerScale, 1);
+        (originBeacon.ringOuter.material as THREE.MeshBasicMaterial).opacity =
+          (1 - pulse) * 0.72;
+      }
+
+      if (activeArcCurve && arcBead.visible) {
+        const u = (elapsed * 0.32) % 1;
+        const pos = activeArcCurve.getPointAt(u);
+        arcBead.position.copy(pos);
       }
     },
   };
