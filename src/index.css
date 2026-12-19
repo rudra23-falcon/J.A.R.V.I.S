@@ -1,0 +1,168 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Outfit", system-ui, sans-serif;
+  --font-sans: "Plus Jakarta Sans", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+}
+
+@layer base {
+  :root {
+    color-scheme: dark;
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    width: 100%;
+  }
+
+  body {
+    font-family: var(--font-sans);
+    background-color: #02050b;
+    color: #e6f4ff;
+    overflow: hidden;
+  }
+}
+
+.jarvis-bg {
+  background:
+    radial-gradient(
+      circle at 50% 48%,
+      rgba(0, 174, 255, 0.14) 0%,
+      rgba(8, 36, 78, 0.22) 26%,
+      rgba(3, 10, 24, 0.96) 58%,
+      #02050b 100%
+    ),
+    linear-gradient(180deg, #030812 0%, #040b18 52%, #010308 100%);
+}
+
+@keyframes jarvis-spin-cw {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes jarvis-spin-ccw {
+  from {
+    transform: rotate(360deg);
+  }
+  to {
+    transform: rotate(0deg);
+  }
+}
+
+@keyframes jarvis-breathe {
+  0%,
+  100% {
+    transform: scale(1);
+    opacity: 0.84;
+  }
+  50% {
+    transform: scale(1.04);
+    opacity: 1;
+  }
+}
+
+@keyframes jarvis-ripple {
+  0% {
+    transform: scale(0.86);
+    opacity: 0.65;
+  }
+  100% {
+    transform: scale(1.26);
+    opacity: 0;
+  }
+}
+
+@keyframes jarvis-interrupt-flash {
+  0% {
+    transform: scale(1.06);
+    opacity: 0.92;
+  }
+  60% {
+    transform: scale(0.92);
+    opacity: 0.48;
+  }
+  100% {
+    transform: scale(1);
+    opacity: 0;
+  }
+}
+
+@keyframes jarvis-energy-pulse {
+  0%,
+  100% {
+    transform: scale(0.94);
+    opacity: 0.35;
+  }
+  50% {
+    transform: scale(1.06);
+    opacity: 0.68;
+  }
+}
+
+.jarvis-ring-cw {
+  animation: jarvis-spin-cw 28s linear infinite;
+  transform-origin: center;
+}
+
+.jarvis-ring-ccw {
+  animation: jarvis-spin-ccw 20s linear infinite;
+  transform-origin: center;
+}
+
+.jarvis-ring-fast-cw {
+  animation: jarvis-spin-cw 6s linear infinite;
+  transform-origin: center;
+}
+
+.jarvis-ring-fast-ccw {
+  animation: jarvis-spin-ccw 4.5s linear infinite;
+  transform-origin: center;
+}
+
+.jarvis-core-breathe {
+  animation: jarvis-breathe 4.2s ease-in-out infinite;
+  transform-origin: center;
+}
+
+.jarvis-energy-pulse {
+  animation: jarvis-energy-pulse 3.4s ease-in-out infinite;
+  transform-origin: center;
+}
+
+.jarvis-ripple-ring {
+  animation: jarvis-ripple 2.1s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+  transform-origin: center;
+}
+
+.jarvis-interrupt-ring {
+  animation: jarvis-interrupt-flash 0.7s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  transform-origin: center;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .jarvis-ring-cw,
+  .jarvis-ring-ccw,
+  .jarvis-ring-fast-cw,
+  .jarvis-ring-fast-ccw,
+  .jarvis-core-breathe,
+  .jarvis-energy-pulse,
+  .jarvis-ripple-ring,
+  .jarvis-interrupt-ring {
+    animation: none !important;
+  }
+}
+
+.pb-safe {
+  padding-bottom: max(1rem, env(safe-area-inset-bottom));
+}
+
+.pt-safe {
+  padding-top: max(0.75rem, env(safe-area-inset-top));
+}
